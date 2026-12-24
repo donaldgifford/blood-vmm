@@ -1,9 +1,15 @@
 # blood-vmm
 
-blood-vmm explores reusable virtualization components written in Blood,
-inspired by [rust-vmm](https://github.com/rust-vmm). The first target is
-Linux x86_64 with KVM. The proposed smoke guest writes `B` to port `0xe9`
-and halts. A separate busy guest will test bounded shutdown.
+We are building reusable virtualization packages in Blood, inspired by
+[rust-vmm](https://github.com/rust-vmm). We start with Linux x86_64 host
+operations, KVM bindings, typed KVM calls and guest memory. These packages
+will support the `blood-vmm` library. A future `blood-firecracker` could use
+that library to build a microVM application.
+
+All package and example code will be Blood. Direct FFI to system libraries
+such as libc is allowed. C probes are independent verification tools.
+The first integration example will exercise the public packages with a
+guest that writes `B` to port `0xe9` and halts.
 
 This repository is in the feasibility stage. There is no runnable VMM yet.
 Start with the [setup investigation](docs/investigation/0001-prepare-blood-vmm-for-phase-0.md)

@@ -109,7 +109,7 @@ The original README became the basis of the active index. The seven numbered fil
 <!--docz:conclusion:start-->
 ## Conclusion
 
-Begin with a reproducible workspace and a C reference. The local C report matched all 16 rows, but no Blood ABI comparison or guest ran. All twelve acceptance decisions remain open.
+Begin with a reproducible workspace and an independent C reference. Build the Linux host and KVM binding packages in Blood first. The local C report matched all 16 rows, but no Blood ABI comparison or guest ran. All twelve acceptance decisions remain open.
 
 <!--docz:conclusion:end-->
 
@@ -119,7 +119,8 @@ Begin with a reproducible workspace and a C reference. The local C report matche
 1. Repair the task runner and contributor instructions. Add Docz validation and ordinary Linux CI. Check that a broken assertion fails the job.
 2. Land `spikes/p00/` with two workspace members, a runner, exact build inputs and a small report under `docs/evidence/`. Rebuild from two clean stores. Verify both profiles and negative controls. Report missing hardware as BLOCKED and fail any required hardware job.
 3. In parallel, put the C oracle in `tools/abi_check/`. Pin exported headers and exercise deliberate mismatches. Include KVM_SET_TSS_ADDR for the applicable x86 path. Gate live control calls on P01 and the P02 subset.
-4. Run reviewed revisions on disposable KVM workers without deployment credentials. Require P05, P07 and normal P11 alongside the ordinary prerequisites before extraction. Add mixed lifecycle stress after P08. Re-run affected lanes on compiler and header upgrades.
+4. Run reviewed revisions on disposable KVM workers without deployment credentials. Require P05, P07 and normal P11 alongside the ordinary prerequisites before declaring the package set ready. Add mixed lifecycle stress after P08. Re-run affected lanes on compiler and header upgrades.
+5. Verify that each package builds without the C probes. Keep platform FFI in Blood and isolate any missing capability with a reproducer before considering upstream work.
 
 <!--docz:recommendation:end-->
 

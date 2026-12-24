@@ -21,7 +21,7 @@ created: 2026-12-24
   - [Phase 1: Build and host contracts](#phase-1-build-and-host-contracts)
     - [Tasks](#tasks)
       - [P00 • Toolchain and two-runner baseline](#p00--toolchain-and-two-runner-baseline)
-      - [P01 • FFI shapes, errno and fallback](#p01--ffi-shapes-errno-and-fallback)
+      - [P01 • Direct platform FFI and errno](#p01--direct-platform-ffi-and-errno)
       - [P02 • UAPI layout and generation](#p02--uapi-layout-and-generation)
       - [P03 • Mapping lifetime and address stability](#p03--mapping-lifetime-and-address-stability)
       - [P04 • Descriptor and slot ownership](#p04--descriptor-and-slot-ownership)
@@ -51,7 +51,7 @@ created: 2026-12-24
 
 **Implements:** [RFC-0001](../rfc/0001-build-reusable-kvm-components-in-blood.md) · [DESIGN-0001](../design/0001-kvm-ownership-and-execution.md) · [DESIGN-0002](../design/0002-repository-layout-and-package-boundaries.md)
 
-Test the feasibility of a one-vCPU Blood implementation under [RFC-0001](../rfc/0001-build-reusable-kvm-components-in-blood.md) · [DESIGN-0001](../design/0001-kvm-ownership-and-execution.md). All twelve experiments remain open. See [INV-0001](../investigation/0001-prepare-blood-vmm-for-phase-0.md) · [INV-0003](../investigation/0003-measure-the-linux-x8664-kvm-abi.md) for partial local observations.
+Validate the low-level Blood packages with a one-vCPU integration example under [RFC-0001](../rfc/0001-build-reusable-kvm-components-in-blood.md) · [DESIGN-0001](../design/0001-kvm-ownership-and-execution.md). All twelve experiments remain open. See [INV-0001](../investigation/0001-prepare-blood-vmm-for-phase-0.md) · [INV-0003](../investigation/0003-measure-the-linux-x8664-kvm-abi.md) for partial local observations.
 
 <!--docz:objective:end-->
 
@@ -63,7 +63,9 @@ Test the feasibility of a one-vCPU Blood implementation under [RFC-0001](../rfc/
 
 - Use a native Linux x86_64 host. Ordinary jobs need a pinned Blood toolchain, compatible Clang, C headers and build tools. Hardware jobs also need accessible KVM and a working virtualization host. A VM runner needs nested virtualization exposed. Use an isolated process with an external timeout for every real guest.
 
-Create `spikes/pNN/` with a README, exact commands, input fixtures, expected observations and one runner. Run native development and release builds for every Blood case. A simulated host can exercise errors but cannot validate ABI lowering or kernel execution. Use PASS, FAIL, BLOCKED or PASS_WITH_ADAPTER. Include the adapter source and its removal test. Treat flakiness as a failure pending diagnosis.
+Create `spikes/pNN/` with a README, exact commands, input fixtures, expected observations and one runner. Run native development and release builds for every Blood case. A simulated host can exercise errors but cannot validate ABI lowering or kernel execution. Use PASS, FAIL or BLOCKED. A mismatch is a failure. Mark dependent work BLOCKED until its prerequisite passes. Save the smallest reproducer and compiler diagnostics before considering upstream changes. Continue independent packages.
+
+Implement reusable operations in Blood packages as they are verified. Keep C fixtures inside verification targets and C reference runners in separate executables. Build the actual packages and examples without those inputs in both modes. Direct FFI to platform libraries is allowed. A result obtained through a project-maintained foreign helper cannot satisfy a gate. Treat flakiness as a failure pending diagnosis.
 
 The proposed repetition counts and timeouts are initial lab acceptance criteria. Record host load and revise thresholds explicitly if measurements justify a change.
 
@@ -114,25 +116,25 @@ Use the prerequisites below to schedule independent work. Check tasks only when 
 
 **Pass** identical expected output and test counts on both builds, failures visible to CI. Save a minimal workspace and environment report. If toolchain availability varies, freeze a known-good build image and rerun. Do not confuse CPU instruction incompatibility with a KVM error.
 
-##### P01 • FFI shapes, errno and fallback
+##### P01 • Direct platform FFI and errno
 
 - [ ] Record the P01 result and attach evidence.
 
-**Build** a tiny C fixture with no-argument, machine-word, const-struct and mutable-struct operations. Return zero, a positive value, and minus one with a chosen errno. Add canaries around writable buffers. Compare direct Blood declarations with fixed-signature C wrappers around libc ioctl.
+**Build** a tiny C fixture with no-argument, machine-word, const-struct and mutable-struct operations. Return zero, a positive value, and minus one with a chosen errno. Add canaries around writable buffers. Compare direct Blood calls to libc ioctl with an independent C reference.
 
-**Exercise** a 64-bit value above 32 bits, a read/write buffer, an output-only buffer, a failed ioctl on an invalid fd and a non-ioctl fd. Verify C receives the intended value or pointer. Test that a wrapper without the necessary symbol grant fails to build.
+**Exercise** a 64-bit value above 32 bits, a read/write buffer, an output-only buffer, a failed ioctl on an invalid fd and a non-ioctl fd. Verify C receives the intended value or pointer. Test that a Blood package without the necessary symbol grant fails to build.
 
-**Pass** exact values, unchanged guards and correct errno in both modes. Capture generated declarations and one native trace. A direct-call mismatch selects a minimal fixed-signature wrapper for that shape. If both paths disagree, stop live ioctl work.
+**Pass** exact values, unchanged guards and correct errno in both modes. Capture generated declarations and one native trace. On mismatch, isolate the failing argument shape and stop live calls using it.
 
 ##### P02 • UAPI layout and generation
 
 - [ ] Record the P02 result and attach evidence.
 
-**Build** the [C probe](../investigation/0003-measure-the-linux-x8664-kvm-abi.md), a matching Blood reporter or C address-difference helper, and a strict comparator. Cover memory slots, general and special registers, the run header, I/O and MMIO union arms, `immediate_exit`, direction constants and all used requests including any architecture setup requests.
+**Build** the [C probe](../investigation/0003-measure-the-linux-x8664-kvm-abi.md), a matching Blood reporter, and a strict comparator. Cover memory slots, general and special registers, the run header, I/O and MMIO union arms, `immediate_exit`, direction constants and all used requests including any architecture setup requests.
 
 **Exercise** populate distinct fields in C and inspect them in Blood, then reverse direction. Verify padding is initialized before calls. Run the generator twice. Deliberately perturb one field offset and one request number in test data.
 
-**Pass** zero differences, stable regeneration and both corrupt fixtures rejected. Save headers, manifests, outputs and diff. An unrepresentable union can use C accessors if they pass the same round trips. Never use guessed padding to close a mismatch.
+**Pass** zero differences, stable regeneration and both corrupt fixtures rejected. Save headers, manifests, outputs and diff. Block consumers of a union until Blood can represent or access its fields correctly. Never use guessed padding to close a mismatch.
 
 ##### P03 • Mapping lifetime and address stability
 
@@ -196,7 +198,7 @@ P00–P04 meet their individual thresholds. Start independent fixtures as soon a
 
 - [ ] Record the P07 result and attach evidence.
 
-**Build** a C reference and a Blood runner using one vCPU, no in-kernel interrupt controller, and a zeroed 64 KiB region at guest physical zero. Check architecture requirements, including the Intel TSS reservation where applicable. Reserve the required three pages outside RAM using the supported setup ioctl. Follow the same host configuration in both runners.
+**Build** an independent C reference and a Blood integration example using the public host, KVM and memory packages using one vCPU, no in-kernel interrupt controller, and a zeroed 64 KiB region at guest physical zero. Check architecture requirements, including the Intel TSS reservation where applicable. Reserve the required three pages outside RAM using the supported setup ioctl. Follow the same host configuration in both runners.
 
 - [ ] Create the VM, configure required architecture state, register slot zero and create vCPU zero.
 - [ ] Map the shared run area using the kernel-reported length. Read special registers, preserve reset state except for CS base and selector set to zero. Verify real mode. Set RIP to `0x1000` and RFLAGS to `0x2`.
@@ -214,7 +216,7 @@ P00–P04 meet their individual thresholds. Start independent fixtures as soon a
 
 **Exercise** request stop before entry, around the entry race, during execution and twice in succession. Use a targeted signal and a reviewed signal-safe path, checking immediate-exit capability. Also stop after an I/O exit and verify completion before reporting consistent state. A flag written to a running guest alone is insufficient.
 
-**Pass** 1,000 randomized trials per mode, stable owner ID, no watchdog kills, no lost requests and join within a proposed two seconds per trial. Report p50, p99 and max latency. If runtime tasks migrate, try a dedicated pthread bridge and validate runtime entry rules. Block managed execution if neither path passes.
+**Pass** 1,000 randomized trials per mode, stable owner ID, no watchdog kills, no lost requests and join within a proposed two seconds per trial. Report p50, p99 and max latency. If thread identity or signal safety cannot be established in Blood, block managed execution. Keep synchronous tests under an external watchdog.
 
 ##### P11 • Repeated lifecycle and fault injection
 
@@ -252,7 +254,7 @@ Evaluate normal P11 separately before P08. Require mixed P11 for managed executi
 
 **Exercise** one million handoffs per direction with randomized yields, sequence wrap fixtures, bounds checks and deliberate misalignment rejected before atomic access. Inspect optimized IR or assembly for required operations. Verify the public API permits these accesses under Blood's memory model. Do not infer the contract from x86 behavior alone.
 
-**Pass** zero stale payloads, ordering or checksum failures plus documented review of aliasing, access width and compiler ordering. Save listings and counts. If semantics are undocumented, restrict access to stopped guests or reviewed native helpers. Keep concurrent queues disabled until this gate passes and transport-specific barriers are tested.
+**Pass** zero stale payloads, ordering or checksum failures plus documented review of aliasing, access width and compiler ordering. Save listings and counts. If semantics are undocumented, restrict access to stopped guests with no concurrent users. Keep concurrent queues disabled until this gate passes and transport-specific barriers are tested.
 
 ##### P10 • Event reactor
 
@@ -309,12 +311,14 @@ commands: []
 expected: "OUT e9 42 followed by HLT"
 observed: "No Blood or KVM run performed"
 artifacts: []
-adapter_and_removal_test: null
+platform_symbols: []
+reproducer: null
+blocked_dependents: []
 decision: pending
 reviewer: pending
 ```
 
-Archive the exact failing input before changing an implementation. Re-run dependent experiments after any compiler, ABI, native adapter or ownership change.
+Archive the exact failing input before changing an implementation. Re-run dependent experiments after any compiler, ABI, platform FFI or ownership change.
 
 <!--docz:testing:end-->
 

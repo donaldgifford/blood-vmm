@@ -21,7 +21,7 @@ created: 2026-12-24
   - [Phase 1: Feasibility review units](#phase-1-feasibility-review-units)
     - [Tasks](#tasks)
     - [Success Criteria](#success-criteria)
-  - [Phase 2: Package extraction and Linux boot](#phase-2-package-extraction-and-linux-boot)
+  - [Phase 2: Reusable packages and Linux boot](#phase-2-reusable-packages-and-linux-boot)
     - [Tasks](#tasks-1)
     - [Success Criteria](#success-criteria-1)
   - [Phase 3: Devices and expansion](#phase-3-devices-and-expansion)
@@ -42,7 +42,7 @@ created: 2026-12-24
 
 **Implements:** [RFC-0001](../rfc/0001-build-reusable-kvm-components-in-blood.md) · [DESIGN-0001](../design/0001-kvm-ownership-and-execution.md) · [DESIGN-0002](../design/0002-repository-layout-and-package-boundaries.md)
 
-Sequence the work proposed in [RFC-0001](../rfc/0001-build-reusable-kvm-components-in-blood.md) · [DESIGN-0002](../design/0002-repository-layout-and-package-boundaries.md) by evidence and package dependencies.
+Deliver independently testable Blood packages before composing the `blood-vmm` library. The experiments below validate each package as it develops. The guest examples are integration tests.
 
 <!--docz:objective:end-->
 
@@ -84,7 +84,7 @@ flowchart TD
 <!--docz:out-of-scope:start-->
 ### Out of Scope
 
-- Calendar commitments and production deployment.
+- Application development, including a future `blood-firecracker`, calendar commitments and production deployment.
 
 <!--docz:out-of-scope:end-->
 <!--docz:scope:end-->
@@ -108,11 +108,11 @@ Use the prerequisites below to schedule independent work. Check tasks only when 
 | --- | --- | --- |
 | 01 • Foundation | Immediately | Minimal multi-package build, CI profiles and evidence format. P00 passes |
 | 02 • C reference | Immediately | Reproducible header report and guest reference source. Validate payload independently |
-| 03 • Host boundary | After 01 | P01 comparison and explicit native symbol list |
-| 04 • ABI subset | Alongside 03 after 02 | P02 final round trip after 03. Commit a small reviewed subset |
-| 05 • Ownership | After 01 | Design fake ledger early. Integrate P03 and P04 after 03 |
+| 03 • Host boundary | After 01 | P01 comparison, `vmm_sys` and explicit platform symbol grants |
+| 04 • ABI subset | Alongside 03 after 02 | P02 final round trip after 03. Commit a small reviewed `kvm_bindings` subset |
+| 05 • Ownership | After 01 | Design fake ledger early. Integrate P03 and P04 into `vm_memory` and the slot owner after 03 |
 | 06 • Exit protocol | After 01 | Synthetic P06 corpus, then layout-specific tests after 04 |
-| 07 • KVM smoke | After 03 and request subset of 04 | P05 live comparison, separate host and implementation errors |
+| 07 • KVM smoke | After 03 and request subset of 04 | Test `kvm` with P05, separating host and implementation errors |
 | 08 • First guest | After 04–07 | P07 reference parity and P11 normal cycles |
 | 09 • Cancellation | Prototype after 01 | P08 real integration after 08, then P11 mixed lifecycle |
 | 10 • Memory ordering | After P03 | P09 reviewed contract and evidence |
@@ -133,12 +133,14 @@ Each promoted component has a passing gate and reviewed evidence.
 ---
 
 <!--docz:phase:start-->
-### Phase 2: Package extraction and Linux boot
+### Phase 2: Reusable packages and Linux boot
 
 <!--docz:tasks:start-->
 #### Tasks
 
-- [ ] Rebuild the guest using public packages.
+- [ ] Test `vmm_sys` and `kvm_bindings` independently, then `kvm` and `vm_memory`.
+- [ ] Build the guest using public packages with no foreign helper code.
+- [ ] Add the machine owner, allocator, serial model and Linux loader with individual examples.
 - [ ] Demonstrate managed stop and serial output.
 - [ ] Boot to the pinned userspace marker.
 
@@ -161,7 +163,7 @@ Meet the demonstrations for roadmap phases 1–3 below.
 #### Tasks
 
 - [ ] Validate a split queue and read-only block device.
-- [ ] Exercise the microVM CLI.
+- [ ] Compose `blood-vmm` and exercise its public lifecycle API from a separate Blood example.
 - [ ] Review each proposed extension separately.
 
 <!--docz:tasks:end-->
@@ -181,9 +183,9 @@ Meet the applicable demonstrations for roadmap phases 4–6 below.
 
 | File | Action | Description |
 | --- | --- | --- |
-| `pkg/` | Create | Extract validated packages |
+| `pkg/` | Create | Implement and test the low-level packages |
 | `examples/` | Create | Prove each public API |
-| `apps/microvm/` | Create | Compose the CLI |
+| `pkg/blood_vmm/` | Create | Compose validated packages into a library |
 
 Follow the package map in [DESIGN-0002](../design/0002-repository-layout-and-package-boundaries.md). Add examples with their first public APIs.
 
@@ -194,12 +196,12 @@ Follow the package map in [DESIGN-0002](../design/0002-repository-layout-and-pac
 
 | Phase | Build and dependency | Demonstration required |
 | --- | --- | --- |
-| 0 • Validate | Experiments above | Explicit decisions per gate, including retained C helpers |
-| 1 • Extract | Promote vmm_sys and kvm_bindings together. Build kvm and vm_memory in parallel, then machine | Rebuild the guest example solely through public packages. Delete duplicate spike logic after parity |
+| 0 • Validate | Experiments above | Record PASS, FAIL or BLOCKED per gate with evidence |
+| 1 • Foundation | Start vmm_sys and kvm_bindings during validation. Build kvm and vm_memory in parallel, then machine | Independent package tests and a public API guest example passing P07 and normal P11 |
 | 2 • Manage | Worker lifecycle after managed gate. Independently build serial model and address allocator | Stop a busy guest, route serial output and reject overlapping resources |
 | 3 • Boot Linux | Loader and x86 machine setup in parallel against a frozen memory map | Pinned kernel and initramfs print a unique userspace marker over COM1 and request shutdown |
 | 4 • Devices | Reactor after P10, queue after P09 and memory package, then VirtIO-MMIO transport and block | Read a known block from a disposable read-only image and reject malformed chains |
-| 5 • MicroVM | Compose CLI, configuration validation, lifecycle reporting and optional networking | Repeatable cold start, bounded stop, failure report and no residual resources |
+| 5 • blood-vmm | Compose machine, loader and selected devices into a library | A downstream example uses the public API for repeatable cold start, bounded stop and error reporting with no residual resources |
 | 6 • Expansion | Evaluate SMP, ARM64, snapshots, vhost and process confinement separately | New capability matrix and native tests for each accepted extension |
 
 ### Linux boot integration contract

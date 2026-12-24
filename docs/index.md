@@ -1,6 +1,6 @@
 # blood-vmm documentation
 
-Start with the setup investigation and the proposed RFC. The first milestone is a reproducible Linux x86_64 workspace. All twelve feasibility experiments remain open.
+Start with the setup investigation and the proposed RFC. The first milestone is a reproducible Linux x86_64 workspace for the low-level Blood packages. They underpin the future `blood-vmm` library. A Firecracker-style application is a downstream project. All twelve feasibility experiments remain open.
 
 | Document | Purpose |
 | --- | --- |

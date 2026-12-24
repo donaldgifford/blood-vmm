@@ -21,6 +21,7 @@ created: 2026-12-24
 - [Findings](#findings)
   - [Three examples to reproduce](#three-examples-to-reproduce)
   - [Blood evidence and unresolved questions](#blood-evidence-and-unresolved-questions)
+  - [External package check](#external-package-check)
 - [Conclusion](#conclusion)
 - [Recommendation](#recommendation)
 - [References](#references)
@@ -99,9 +100,21 @@ For optional differential testing, run an independent Rust example with the same
 | --- | --- | --- |
 | [FFI guide](https://github.com/anomalyco/blood/blob/bf8a1b9cafed283b954815a106e3795620f32650/docs/guide/ffi.md) · 9f46dee1 | External services, symbol grants, C source builds, pointer conventions and C layout declarations | Nested UAPI layout, variadic lowering, signal-safe entry and release builds |
 | [OS declarations](https://github.com/anomalyco/blood/blob/bf8a1b9cafed283b954815a106e3795620f32650/std/os.blood) · 4c5d774e | Existing ioctl uses a mutable SockValue | General scalar and arbitrary structure forms need validation |
-| [Performance implementation](https://github.com/anomalyco/blood/blob/bf8a1b9cafed283b954815a106e3795620f32650/std/perf.blood) · f11f5597 | Private shared writable mapping and runtime atomic operations have a working design precedent | Availability and guarantees for external packages remain open |
+| [Performance implementation](https://github.com/anomalyco/blood/blob/bf8a1b9cafed283b954815a106e3795620f32650/std/perf.blood) · f11f5597 | Private shared writable mapping and runtime atomic operations have a working design precedent | Public access to mapped memory and ordering guarantees need separate evidence |
 | [Poll declarations](https://github.com/anomalyco/blood/blob/bf8a1b9cafed283b954815a106e3795620f32650/std/os/poll.blood) · c9962215 | Linux epoll and eventfd declarations exist | Shutdown races, signal behavior and descriptor ownership |
 | [Blood project](https://blood-lang.org/) | The project describes its early development stage | Compiler stability and long-term compatibility |
+
+### External package check
+
+The [atomic implementation](https://github.com/anomalyco/blood/blob/bf8a1b9cafed283b954815a106e3795620f32650/std/sync/atomic.blood#L87-L90) reserves address-based intrinsics for the standard library. In a fresh external library on Blood 0.0.21, `blood check` rejected this function with `unbound_name: std.rt.atomic_load_at`.
+
+```blood
+pub fn inspect(addr: u64) -> u64 {
+    std.rt.atomic_load_at<u64>(addr, std.sync.Ordering.Acquire)
+}
+```
+
+This rules out that particular call on the tested compiler. P09 still needs to evaluate public Blood APIs for externally mapped memory. Start with stopped guests and synchronous devices. Investigate upstream changes only if a required operation has no supported implementation.
 
 <!--docz:findings:end-->
 

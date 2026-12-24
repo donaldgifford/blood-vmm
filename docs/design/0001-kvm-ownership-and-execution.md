@@ -35,12 +35,13 @@ created: 2026-12-24
 <!--docz:overview:start-->
 ## Overview
 
-The application composes the VM. The Linux adapter owns raw host calls. The KVM package selects requests, checks capabilities, validates results and translates exits. The memory package owns mappings and checked address translation. A device receives a bounded operation. Only the KVM package interprets a run page.
+The future `blood-vmm` library composes the machine and providers. Applications supply policy. Low-level examples can use the packages directly. The Blood `vmm_sys` package owns raw host calls. The KVM package selects requests, checks capabilities, validates results and translates exits. The memory package owns mappings and checked address translation. A device receives a bounded operation. Only the KVM package interprets a run page.
 
 ```mermaid
 flowchart TD
-    A["MicroVM application"] --> M["Machine and slot registry"]
-    A --> L["Linux loader"]
+    A["Downstream application"] --> BVM["blood-vmm library"]
+    BVM --> M["Machine and slot registry"]
+    BVM --> L["Linux loader"]
     M --> V["vCPU owner"]
     M --> G["Guest memory"]
     V --> K["Typed KVM calls"]
@@ -50,7 +51,7 @@ flowchart TD
     Q --> G
     L --> G
     K --> B["Generated UAPI"]
-    K --> H["Linux host adapter"]
+    K --> H["vmm_sys · Blood platform FFI"]
     G --> H
 ```
 
@@ -127,7 +128,7 @@ I/O and MMIO complete on re-entry. After responding, enter `KVM_RUN` again befor
 
 Create and run the vCPU on the same native worker. KVM recommends this for performance. It also simplifies local ownership. CPU pinning is optional. A task scheduler must demonstrate stable native thread identity and progress while another worker blocks.
 
-Publish a stop request with synchronization, then target the worker with a tested signal. A signal-safe handler may set `immediate_exit` when supported. The flag is sampled on entry and cannot by itself wake a running guest. Guard the entry race, clear stale flags before reuse and test early, in-run and repeated notifications. Avoid allocation, locks and logging in the handler. A watchdog outside the VM process enforces a deadline.
+Publish a stop request with synchronization, then target the worker with a tested signal. Require P08 to prove signal safety in Blood before allowing the handler to set `immediate_exit` when supported. The flag is sampled on entry and cannot by itself wake a running guest. Guard the entry race, clear stale flags before reuse and test early, in-run and repeated notifications. Avoid allocation, locks and logging in the handler. A watchdog outside the VM process enforces a deadline.
 
 Shutdown order is stop new dispatch → finish pending work or mark failed → join workers → release run mappings and vCPU fds → remove slots → release RAM → close VM and KVM handles. Unwind partial construction in reverse acquisition order. Save the first failure and attach cleanup failures separately.
 
@@ -152,9 +153,9 @@ Use linear resources where the compiler can enforce consumption. Test early retu
 
 ### Host boundary
 
-Use a small injectable host service for descriptor, mapping and ioctl operations. The real implementation calls libc or reviewed adapters. A scripted implementation returns ordered results, named failure points and a ledger of live resources. Tests assert each expected call was consumed exactly once.
+Use a small injectable host service for descriptor, mapping and ioctl operations. The Blood implementation uses the standard library or calls libc directly through explicitly granted symbols. A scripted implementation returns ordered results, named failure points and a ledger of live resources. Tests assert each expected call was consumed exactly once.
 
-Give each request a descriptor class, argument kind and success rule. Use fixed C prototypes for no argument, scalar, const pointer and writable pointer when direct variadic calls cannot be proven. Zero reserved bytes. Capture errno before any logging or cleanup. Distinguish API values, returned fds including zero, and zero-only success. Check mappings against `MAP_FAILED`. Set close-on-exec during acquisition where available and verify inherited-fd behavior.
+Give each request a descriptor class, argument kind and success rule. Verify Blood declarations for no argument, scalar, const pointer and writable pointer in P01. Block unverified shapes. Keep the declarations private and expose typed Blood operations. Zero reserved bytes. Capture errno before any logging or cleanup. Distinguish API values, returned fds including zero, and zero-only success. Check mappings against `MAP_FAILED`. Set close-on-exec during acquisition where available and verify inherited-fd behavior.
 
 Return operation, descriptor kind, optional slot/vCPU ID, errno and failure category. Keep unsupported capability, invalid state, malformed exit, guest shutdown and host syscall failure distinct. Never retry all syscalls blindly. In particular, a retry of `close` can close a reused descriptor on Linux.
 

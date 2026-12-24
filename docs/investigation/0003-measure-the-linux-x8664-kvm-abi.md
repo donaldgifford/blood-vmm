@@ -45,7 +45,7 @@ Two native C builds with compatible exported headers should agree on these field
 
 **Triggered by:** [RFC-0001](../rfc/0001-build-reusable-kvm-components-in-blood.md)
 
-The original measurement predates the local setup review in [INV-0001](../investigation/0001-prepare-blood-vmm-for-phase-0.md).
+Keep this probe in the verification suite. The package build consumes checked-in Blood declarations and never links the probe. The original measurement predates the local setup review in [INV-0001](../investigation/0001-prepare-blood-vmm-for-phase-0.md).
 
 <!--docz:context:end-->
 
