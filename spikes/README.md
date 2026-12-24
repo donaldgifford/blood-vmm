@@ -3,7 +3,8 @@
 One directory per Phase 0 experiment from
 [IMPL-0001](../docs/impl/0001-phase-0-feasibility-experiments.md). A spike
 calls the platform directly and uses no package structure, so a failure
-points at Blood and not at a package design.
+points at Blood and not at a package design. P04 is the exception: it uses
+two packages because its question is what another package can do.
 
 Each spike has a `run.sh` that prints one `RESULT Pnn PASS|FAIL|BLOCKED` line
 and exits non-zero on failure. `just test` runs them all. Spikes stay after
@@ -13,6 +14,9 @@ their packages pass. They are rerun on every compiler upgrade.
 | --- | --- | --- |
 | [p00](p00/) | Can we reproduce a native build? | No |
 | [p01](p01/) | Can Blood issue correctly shaped calls? | No |
+| [p02](p02/) | Do our layouts match the kernel? | No |
+| [p03](p03/) | Can we own stable guest memory? | No |
+| [p04](p04/) | Can we prevent resource misuse? | No |
 | [p05](p05/) | Can we open KVM and create a VM? | Yes. Reports BLOCKED without it |
 
 Results are recorded under [docs/evidence](../docs/evidence/).

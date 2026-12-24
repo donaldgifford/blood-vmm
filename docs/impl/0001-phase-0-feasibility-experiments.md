@@ -41,7 +41,7 @@ created: 2026-12-24
 
 Run twelve experiments, P00–P11, that show what Blood can do at the Linux and KVM boundary. Each result updates a capability in [INV-0005](../investigation/0005-classify-each-package-as-pure-blood-or-wrapped.md), which decides whether a package is pure Blood or needs a wrapper. The first integration target is a one-vCPU guest that writes a byte and halts.
 
-P00 and P01 have passed. P05 has passed except for two simulated negative cases. Records are under [docs/evidence](../evidence/README.md). The other nine experiments are open. [INV-0001](../investigation/0001-prepare-blood-vmm-for-phase-0.md) and [INV-0003](../investigation/0003-measure-the-linux-x8664-kvm-abi.md) hold partial local observations.
+P00 to P05 have passed. Records are under [docs/evidence](../evidence/README.md), and each lists where the spike differs from its task below. The other six experiments are open. [INV-0001](../investigation/0001-prepare-blood-vmm-for-phase-0.md) and [INV-0003](../investigation/0003-measure-the-linux-x8664-kvm-abi.md) hold partial local observations.
 
 <!--docz:objective:end-->
 
@@ -108,19 +108,19 @@ These rules apply to every experiment:
   - Exercise a 64-bit value above 32 bits, a read/write buffer, an output-only buffer, a failed ioctl on an invalid descriptor and one on a non-ioctl descriptor. Verify C receives the intended value or pointer.
   - Test that a Blood package without the necessary symbol grant fails to build.
   - On a mismatch, isolate the failing argument shape and stop live calls that use it.
-- [ ] **P02 • UAPI layout and generation**
+- [x] **P02 • UAPI layout and generation**
   - Build the [C probe](../investigation/0003-measure-the-linux-x8664-kvm-abi.md), a matching Blood reporter and a strict comparator.
   - Cover memory slots, general and special registers, the run header, I/O and MMIO union arms, `immediate_exit`, direction constants and all used requests including architecture setup requests.
   - Populate distinct fields in C and inspect them in Blood, then reverse direction. Verify padding is initialized before calls.
   - Run the generator twice. Perturb one field offset and one request number in test data.
   - Block consumers of a union until Blood can represent or reach its fields. Never use guessed padding to close a mismatch.
-- [ ] **P03 • Mapping lifetime and address stability**
+- [x] **P03 • Mapping lifetime and address stability**
   - Build an owned mapping with explicit access mode, length and release.
   - Test anonymous private writable RAM and a shared writable file-backed mapping through a temporary file sized before access. Read the latter from a second mapping.
   - Touch first and last bytes, move the owner through containers, apply allocator pressure and verify base and contents.
   - Reject zero length, overflow, an invalid descriptor and a misaligned file offset. Verify failure detection uses the correct sentinel.
   - If a managed buffer moves, use OS mappings exclusively. P07 separately validates the vCPU mapping.
-- [ ] **P04 • Descriptor and slot ownership**
+- [x] **P04 • Descriptor and slot ownership**
   - Build an owned descriptor, borrowed access, a slot lease and a fake host that counts close, unregister and unmap calls.
   - Create compile-fail examples for copy, double consumption and use after release. Where static enforcement fails, provide a private owner with checked transitions.
   - Exercise descriptor zero, duplicate slot ID, overlapping regions, map failure, failed registration, failed deregistration, early return and repeated stop.
@@ -149,7 +149,7 @@ These rules apply to every experiment:
 <!--docz:tasks:start-->
 #### Tasks
 
-- [ ] **P05 • Live KVM control path**
+- [x] **P05 • Live KVM control path**
   - Build independent minimal C and Blood probes and compare them on the same host.
   - Open `/dev/kvm` read/write with close-on-exec and require `KVM_GET_API_VERSION == 12`.
   - Query `KVM_CAP_USER_MEMORY`, `KVM_CAP_IMMEDIATE_EXIT` and `KVM_CAP_NR_VCPUS`, obtain the run mapping length and issue `KVM_CREATE_VM` with machine type zero.

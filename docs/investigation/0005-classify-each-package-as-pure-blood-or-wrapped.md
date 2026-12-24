@@ -83,7 +83,7 @@ How to use it:
 | --- | --- |
 | Blood | 0.0.21 (ecd70744, store vintage 84dcf744) |
 | Host | Linux 6.18.59 x86_64 |
-| Tracker state as of | 2026-12-24, after P00, P01 and P05 |
+| Tracker state as of | 2026-12-24, after P00 to P05 |
 
 Statuses apply to this compiler. A new compiler means a new pass over the table.
 
@@ -98,23 +98,23 @@ Statuses apply to this compiler. A new compiler means a new pass over the table.
 | --- | --- | --- | --- | --- | --- |
 | C01 | Multi-package workspace with enforced dependencies | P00 | [P00](../evidence/p00.md) passed. Two clean builds agree in both profiles. The compiler accepts an undeclared use of a workspace member, so `tools/depcheck` enforces the table | Pure | |
 | C02 | FFI call shapes for `ioctl`: no argument, scalar, const pointer, writable pointer, with errno | P01 | [P01](../evidence/p01.md) passed all four shapes and errno in both profiles. [P05](../evidence/p05.md) used them on `/dev/kvm` and matched C | Pure | |
-| C03 | C-compatible layouts: nested structures, unions, explicit padding | P02 | In P01 a nested `@repr(C)` structure matched C's size and padding and round-tripped. Unions and KVM structures are untested | Unknown | |
-| C04 | Owned OS mappings with stable addresses and raw access to mapped bytes | P03 | The compiler's FFI guide lists `std.ffi.Ptr` and `MutPtr` with `read` and `write` behind `std.Unsafe`. Untested | Unknown | |
-| C05 | Owned resources the compiler will not copy or release twice | P04, P11 | The language guide describes `linear` values that are consumed once. Untested | Unknown | |
+| C03 | C-compatible layouts: nested structures, unions, explicit padding | P02 | [P02](../evidence/p02.md) passed. Six KVM structures match the kernel headers in size, alignment and field position, with 26 constants. Unions are `@repr(C, union)` structs, and a structure member is reached under `std.Unsafe` | Pure | |
+| C04 | Owned OS mappings with stable addresses and raw access to mapped bytes | P03 | [P03](../evidence/p03.md) passed. A linear owner over `mmap` keeps its address through moves, and 1,000 cycles leave nothing mapped | Pure | |
+| C05 | Owned resources the compiler will not copy or release twice | P04, P11 | [P04](../evidence/p04.md) passed on a fake host. Ten misuse cases from a second package fail to compile. A private field can still be read from outside. P11 repeats it on real KVM | Pure | |
 | C06 | Bounded parsing of kernel-written memory that survives optimization | P06, P07 | None | Unknown | |
 | C07 | A native thread with stable identity that can block in a syscall | P08 | None | Unknown | |
 | C08 | Signal delivery to a chosen thread, with a handler or a signal mask | P08 | The FFI guide says a `@c_fn` callback marked `signal_safe: true` can be a signal handler. Untested | Unknown | |
 | C09 | Atomic load and store with ordering on externally mapped memory | P09 | `std.rt.atomic_load_at` is rejected in an external package on 0.0.21 (INV-0002). Other public APIs are untested | Unknown | |
 | C10 | epoll, eventfd and timerfd | P10 | Declarations exist in `std/os/poll.blood` | Unknown | |
 
-Two capabilities are settled. C02 was the one that gated the most, and it needs no wrapper: Blood binds a variadic C function once per argument shape. C01 is Pure with one caveat, a repository check that stands in for compiler enforcement. C09 still carries the only evidence that points toward a gap.
+Five capabilities are settled and none needed a wrapper. C01 and C05 each carry a caveat. For C01 a repository check stands in for compiler enforcement. For C05 a private field is readable from another package, so the host service takes a key that only its package can build. C09 still carries the only evidence that points toward a gap.
 
 ### Packages
 
 | Package | rust-vmm | Depends on | Decided by | Status | ADR |
 | --- | --- | --- | --- | --- | --- |
-| `vmm_sys` | vmm-sys-util | C02, C04, C05 | P01, P03, P04 | Unknown | |
-| `kvm_bindings` | kvm-bindings | C03 | P02 | Unknown | |
+| `vmm_sys` | vmm-sys-util | C02, C04, C05 | P01, P03, P04 | Pure | |
+| `kvm_bindings` | kvm-bindings | C03 | P02 | Pure | |
 | `kvm` | kvm-ioctls | C02, C03, C05, C06 | P05, P06, P07 | Unknown | |
 | `vm_memory` | vm-memory | C04, C05. C09 for concurrent access | P03, P04, P09 | Unknown | |
 | `vm_device` | vm-device | None | Its own tests | Unknown | |
@@ -133,7 +133,8 @@ All packages depend on C01. It is left out of the column to keep the rows readab
 ### Reading the tables
 
 - `vm_device`, `vm_allocator`, `vm_superio` and `linux_loader` need nothing from the host boundary. They are the likeliest pure Blood packages and need no Phase 0 result to start.
-- C02 gated the most and is now Pure. `vmm_sys` waits on C04 and C05. `kvm` waits on C03, C05 and C06.
+- A package is marked Pure once every capability it lists is Pure. That is a statement about Blood, made before the package exists. Its own tests still have to pass.
+- `vmm_sys` and `kvm_bindings` have everything they need. `kvm` waits on C06. `vm_memory` waits on C09 only for concurrent access.
 - P05 already opens `/dev/kvm`, reads capabilities and creates a VM from pure Blood.
 - C09 does not block the first guest. It blocks concurrent device access, so `virtio_queue` and `virtio_device` wait on it.
 - C08 affects only `machine`. A synchronous guest under an external watchdog works without it.
@@ -143,19 +144,20 @@ All packages depend on C01. It is left out of the column to keep the rows readab
 <!--docz:conclusion:start-->
 ## Conclusion
 
-**Answer:** Inconclusive so far. No package is classified yet.
+**Answer:** Inconclusive so far. Two of fourteen packages are classified, both Pure.
 
-Two of ten capabilities are Pure and none has needed a wrapper. This document concludes when each package in scope is Pure, Wrapper or Blocked with evidence, which is the success condition RFC-0001 sets.
+Five of ten capabilities are Pure and none has needed a wrapper. This document concludes when each package in scope is Pure, Wrapper or Blocked with evidence, which is the success condition RFC-0001 sets.
 
 <!--docz:conclusion:end-->
 
 <!--docz:recommendation:start-->
 ## Recommendation
 
-1. Run P02, P03 and P04 next. They answer C03, C04 and C05, which is everything `vmm_sys`, `kvm_bindings` and `vm_memory` still wait on.
-2. Start `vm_device`, `vm_allocator` and `vm_superio` whenever convenient. They are independent of every open capability.
-3. Treat C09 as the first likely ADR. If P09 finds no public API with the required ordering, the choice is a wrapper or an upstream change.
-4. Group the design and implementation work by status once rows settle. Pure packages can share one plan. A package with a wrapper gets its ADR first.
+1. Run P06 and P07 next. They answer C06, the last thing `kvm` waits on, and P07 is the first real guest.
+2. Revisit the memory ownership default in DESIGN-0001 before building `kvm` and `vm_memory`. In P04 a region lease held apart from its VM could be released through the wrong VM, so the spike merged them. The design's fallback, where `kvm` holds the lease, matches that result.
+3. Start `vm_device`, `vm_allocator` and `vm_superio` whenever convenient. They are independent of every open capability.
+4. Treat C09 as the first likely ADR. If P09 finds no public API with the required ordering, the choice is a wrapper or an upstream change.
+5. Group the design and implementation work by status once rows settle. Pure packages can share one plan. A package with a wrapper gets its ADR first.
 
 <!--docz:recommendation:end-->
 
