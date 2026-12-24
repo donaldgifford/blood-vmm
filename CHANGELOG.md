@@ -28,4 +28,5 @@ this project adheres to [Semantic Versioning](https://semver.org/).
 ### Miscellaneous Tasks
 
 - Repair the just recipes and lint docs in CI
+- Add CLAUDE.md, Blood skills and a Blood check and lint gate
 

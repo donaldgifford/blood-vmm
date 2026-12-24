@@ -59,12 +59,12 @@ pub fn probe() -> Probe needs { Sys } fails { std.os.Errno } {
 }
 
 /// errno from opening a path that does not exist.
-pub fn errno_missing_path() -> i32 needs { Sys } {
+priv fn errno_missing_path() -> i32 needs { Sys } {
     try { Sys.open(c"/dev/kvm-does-not-exist", O_RDWR + O_CLOEXEC)?; 0 } catch { std.os.Errno { code } => code }
 }
 
 /// errno from a KVM request on a descriptor that is not KVM.
-pub fn errno_not_kvm() -> i32 needs { Sys } fails { std.os.Errno } {
+priv fn errno_not_kvm() -> i32 needs { Sys } fails { std.os.Errno } {
     let fd = Sys.open(c"/dev/null", O_RDWR + O_CLOEXEC)?
     let code = try { Sys.ioctl_none(fd, KVM_GET_API_VERSION)?; 0 } catch { std.os.Errno { code } => code }
     Sys.close(fd)?

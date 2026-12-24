@@ -1,0 +1,48 @@
+# blood-vmm
+
+A Blood implementation of rust-vmm and the low-level packages it needs. Part of the work is finding out what can be pure Blood with FFI and what needs a Rust or C wrapper.
+
+## Route
+
+- **Write Blood (syntax, idioms, CLI, std):** the `blood` skill, vendored from upstream in `.claude/skills/blood/`.
+- **Style, naming, visibility, ownership rules, defaults:** the `blood-reference` skill. It points into `docs/blood/VERSION/`.
+- **Patterns this repo has proven (FFI shapes, owners, fake hosts, spikes):** the `blood-vmm` skill.
+- **What we are building and why:** `docs/rfc/`. An RFC states intent. It does not choose wrappers.
+- **Decisions, including every wrapper:** `docs/adr/`.
+- **Which package is pure Blood, wrapped or blocked:** INV-0005 in `docs/investigation/`.
+- **Experiments and their records:** `docs/impl/`, `spikes/`, `docs/evidence/`.
+- **Document tooling:** `docz` through `mise exec -- docz`. Run `docz update` after editing a document.
+
+## Workflow
+
+```sh
+blood test --db "$scratch"   # inner loop, from a package or workspace root
+just blood                   # finish gate for Blood code: blood check, then blood lint
+just lint                    # markdown, YAML, Actions and docz
+just test                    # every spike under spikes/
+just check                   # all of the above, before a commit
+```
+
+- Always pass `--db` with a scratch directory, so no `.blood/` store lands beside sources.
+- `blood lint` fails on warnings and prints advice. Fix warnings. Read advice and decide.
+- CI runs `just lint` only. It has no Blood toolchain, so `just blood` and `just test` are local gates.
+- After commits, regenerate the changelog in its own `chore(changelog): ...` commit with `mise exec -- git-cliff -o CHANGELOG.md`.
+
+## Blood versions
+
+Blood is pre-alpha and breaks between releases with no compatibility layer.
+
+- `just blood-docs [VERSION]` fetches that release's docs, skill and notes into `docs/blood/VERSION/`. The directory is ignored by git and shared between worktrees. Run it once per version. The default is the `blood` on PATH.
+- Each release ships `UPGRADE.md` and `api-diff.txt`. `just blood-api-diff [VERSION]` prints both. Read them before upgrading and whenever something that worked stops compiling.
+- To move to a new toolchain: fetch its docs, read the two files, run `just blood-skill VERSION` to update the vendored skill, bump `toolchain` in every `workspace.blood` and `package.blood`, run `just check`, then update the Environment table in INV-0005. Statuses there apply to one compiler.
+- Look up a symbol with `blood map --sig` and `blood show --docs`. Look up a topic with `blood guide <topic>`. Do not rely on memory or copy signatures into documents.
+
+## Invariants
+
+- **Pure Blood first.** Try the direct FFI path. If it cannot work, record the gap in INV-0005 and decide a wrapper in an ADR that names the upstream change that would remove it.
+- **Visibility is always written.** `pub` on exports, `priv` on everything else. A bare item is public today.
+- **Evidence before status.** A capability or package is Pure only with a linked record under `docs/evidence/`. Say what a spike did not cover.
+- **Spikes stay.** They are rerun on every toolchain upgrade.
+- **Dependencies are checked by `tools/depcheck`.** The compiler accepts an undeclared use of a workspace member.
+- **FFI packages are trusted code.** `std.Unsafe` needs an `ffi` block. Keep `extern service` declarations private and list every symbol.
+- **Shell for repo tooling.** Upstream writes its tooling in Blood. Here a spike's runner must not depend on what it tests, so `run.sh` and `tools/` stay shell for Phase 0.
