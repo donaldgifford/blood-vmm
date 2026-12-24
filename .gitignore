@@ -9,3 +9,7 @@ Thumbs.db
 .idea/
 .vscode/
 .blood/
+
+# Upstream Blood docs per toolchain version. Fetch with `just blood-docs`.
+# No trailing slash: worktrees see this path as a symlink.
+docs/blood
