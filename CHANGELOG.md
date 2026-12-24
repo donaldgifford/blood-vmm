@@ -14,4 +14,5 @@ this project adheres to [Semantic Versioning](https://semver.org/).
 - Reframe RFC-0001 as a Blood implementation of rust-vmm
 - Add a package tracker and restructure the designs and plans
 - Close the review findings that need no decision
+- Record the spike, ownership and package home decisions
 
