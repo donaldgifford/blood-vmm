@@ -1,0 +1,184 @@
+namespace p02
+
+fn segment_matches(s: Segment, tag: u8) -> bool {
+    s.base == 0x6000000000000000 + tag.to_u64() && s.limit == 0x61000000 + tag.to_u32() && s.selector == 0x6200 + tag.to_u16() && s.kind == 0x10 + tag && s.present == 0x20 + tag && s.dpl == 0x30 + tag && s.db == 0x40 + tag && s.s == 0x50 + tag && s.l == 0x60 + tag && s.g == 0x70 + tag && s.avl == 0x80 + tag && s.unusable == 0x90 + tag
+}
+
+fn segment_filled(tag: u8) -> Segment {
+    Segment { base: 0x6000000000000000 + tag.to_u64(), limit: 0x61000000 + tag.to_u32(), selector: 0x6200 + tag.to_u16(), kind: 0x10 + tag, present: 0x20 + tag, dpl: 0x30 + tag, db: 0x40 + tag, s: 0x50 + tag, l: 0x60 + tag, g: 0x70 + tag, avl: 0x80 + tag, unusable: 0x90 + tag, padding: 0 }
+}
+
+fn header_matches(r: Run) -> bool {
+    r.request_interrupt_window == 0xA1 && r.immediate_exit == 0xA2 && r.exit_reason == 0xA3A4A5A6 && r.ready_for_interrupt_injection == 0xA7 && r.if_flag == 0xA8 && r.flags == 0xA9AA && r.cr8 == 0xB000000000000008 && r.apic_base == 0xB0000000000000AB && r.kvm_valid_regs == 0xB100000000000001 && r.kvm_dirty_regs == 0xB200000000000002
+}
+
+fn header_filled() -> Run {
+    let r = Run.zero()
+    r.request_interrupt_window = 0xA1
+    r.immediate_exit = 0xA2
+    r.exit_reason = 0xA3A4A5A6
+    r.ready_for_interrupt_injection = 0xA7
+    r.if_flag = 0xA8
+    r.flags = 0xA9AA
+    r.cr8 = 0xB000000000000008
+    r.apic_base = 0xB0000000000000AB
+    r.kvm_valid_regs = 0xB100000000000001
+    r.kvm_dirty_regs = 0xB200000000000002
+    r
+}
+
+test "sizes and alignments match C" {
+    provide { Oracle } {
+        assert std.mem.size_of<MemoryRegion>() == Oracle.sizeof(0)
+        assert std.mem.size_of<Regs>() == Oracle.sizeof(1)
+        assert std.mem.size_of<Segment>() == Oracle.sizeof(2)
+        assert std.mem.size_of<DescriptorTable>() == Oracle.sizeof(3)
+        assert std.mem.size_of<Sregs>() == Oracle.sizeof(4)
+        assert std.mem.size_of<Run>() == Oracle.sizeof(5)
+        assert std.mem.align_of<MemoryRegion>() == Oracle.alignof(0)
+        assert std.mem.align_of<Regs>() == Oracle.alignof(1)
+        assert std.mem.align_of<Segment>() == Oracle.alignof(2)
+        assert std.mem.align_of<DescriptorTable>() == Oracle.alignof(3)
+        assert std.mem.align_of<Sregs>() == Oracle.alignof(4)
+        assert std.mem.align_of<Run>() == Oracle.alignof(5)
+        assert Oracle.sizeof(5) == 2352
+    }
+}
+
+test "request numbers, capability IDs and exit reasons match C" {
+    provide { Oracle } {
+        assert Oracle.constant_count() == CONSTANT_COUNT
+        for i in 0..26 {
+            assert Oracle.constant(i.to_u32()) == constant(i.to_u32())
+        }
+    }
+}
+
+test "memory region: C to Blood and back" {
+    provide { Oracle } {
+        let r = MemoryRegion { slot: 0, flags: 0, guest_phys_addr: 0, memory_size: 0, userspace_addr: 0 }
+        Oracle.fill_region(mut r)
+        assert r.slot == 0x01020304
+        assert r.flags == 0x11121314
+        assert r.guest_phys_addr == 0x2122232425262728
+        assert r.memory_size == 0x3132333435363738
+        assert r.userspace_addr == 0x4142434445464748
+        let mine = MemoryRegion { slot: 0x01020304, flags: 0x11121314, guest_phys_addr: 0x2122232425262728, memory_size: 0x3132333435363738, userspace_addr: 0x4142434445464748 }
+        assert Oracle.check_region(mine) == 0
+    }
+}
+
+test "general registers: C to Blood and back" {
+    provide { Oracle } {
+        let r = Regs.zero()
+        Oracle.fill_regs(mut r)
+        assert r.rax == 0x5000
+        assert r.rbx == 0x5001
+        assert r.rsp == 0x5006
+        assert r.r8 == 0x5008
+        assert r.r15 == 0x500F
+        assert r.rip == 0x5010
+        assert r.rflags == 0x5011
+        let mine = Regs { rax: 0x5000, rbx: 0x5001, rcx: 0x5002, rdx: 0x5003, rsi: 0x5004, rdi: 0x5005, rsp: 0x5006, rbp: 0x5007, r8: 0x5008, r9: 0x5009, r10: 0x500A, r11: 0x500B, r12: 0x500C, r13: 0x500D, r14: 0x500E, r15: 0x500F, rip: 0x5010, rflags: 0x5011 }
+        assert Oracle.check_regs(mine) == 0
+    }
+}
+
+test "special registers: C to Blood and back" {
+    provide { Oracle } {
+        let r = Sregs.zero()
+        Oracle.fill_sregs(mut r)
+        assert segment_matches(r.cs, 0)
+        assert segment_matches(r.ds, 1)
+        assert segment_matches(r.es, 2)
+        assert segment_matches(r.fs, 3)
+        assert segment_matches(r.gs, 4)
+        assert segment_matches(r.ss, 5)
+        assert segment_matches(r.tr, 6)
+        assert segment_matches(r.ldt, 7)
+        assert r.gdt.base == 0x7100000000000001
+        assert r.gdt.limit == 0x7102
+        assert r.idt.base == 0x7200000000000001
+        assert r.idt.limit == 0x7202
+        assert r.cr0 == 0x8000000000000000
+        assert r.cr2 == 0x8000000000000002
+        assert r.cr3 == 0x8000000000000003
+        assert r.cr4 == 0x8000000000000004
+        assert r.cr8 == 0x8000000000000008
+        assert r.efer == 0x80000000000000EF
+        assert r.apic_base == 0x80000000000000AB
+        assert r.interrupt_bitmap[0] == 0x9000
+        assert r.interrupt_bitmap[3] == 0x9003
+
+        let mine = Sregs.zero()
+        mine.cs = segment_filled(0)
+        mine.ds = segment_filled(1)
+        mine.es = segment_filled(2)
+        mine.fs = segment_filled(3)
+        mine.gs = segment_filled(4)
+        mine.ss = segment_filled(5)
+        mine.tr = segment_filled(6)
+        mine.ldt = segment_filled(7)
+        mine.gdt = DescriptorTable { base: 0x7100000000000001, limit: 0x7102, padding: [0; 3] }
+        mine.idt = DescriptorTable { base: 0x7200000000000001, limit: 0x7202, padding: [0; 3] }
+        mine.cr0 = 0x8000000000000000
+        mine.cr2 = 0x8000000000000002
+        mine.cr3 = 0x8000000000000003
+        mine.cr4 = 0x8000000000000004
+        mine.cr8 = 0x8000000000000008
+        mine.efer = 0x80000000000000EF
+        mine.apic_base = 0x80000000000000AB
+        mine.interrupt_bitmap = [0x9000, 0x9001, 0x9002, 0x9003]
+        assert Oracle.check_sregs(mine) == 0
+    }
+}
+
+test "run page, I/O arm: C to Blood and back" {
+    provide { Oracle, std.Unsafe } {
+        let r = Run.zero()
+        Oracle.fill_run_io(mut r)
+        assert header_matches(r)
+        assert r.exit.io.direction == 1
+        assert r.exit.io.size == 4
+        assert r.exit.io.port == 0xE9E8
+        assert r.exit.io.count == 0xC1C2C3C4
+        assert r.exit.io.data_offset == 0xC500000000001000
+
+        let mine = header_filled()
+        mine.exit.io = ExitIo { direction: 1, size: 4, port: 0xE9E8, count: 0xC1C2C3C4, data_offset: 0xC500000000001000 }
+        assert Oracle.check_run_io(mine) == 0
+    }
+}
+
+test "run page, MMIO arm: C to Blood and back" {
+    provide { Oracle, std.Unsafe } {
+        let r = Run.zero()
+        Oracle.fill_run_mmio(mut r)
+        assert header_matches(r)
+        assert r.exit.mmio.phys_addr == 0xD000000000000100
+        assert r.exit.mmio.data[0] == 0xD1
+        assert r.exit.mmio.data[7] == 0xD8
+        assert r.exit.mmio.len == 0xD9DADBDC
+        assert r.exit.mmio.is_write == 0xDD
+
+        let mine = header_filled()
+        mine.exit.mmio = ExitMmio { phys_addr: 0xD000000000000100, data: [0xD1, 0xD2, 0xD3, 0xD4, 0xD5, 0xD6, 0xD7, 0xD8], len: 0xD9DADBDC, is_write: 0xDD }
+        assert Oracle.check_run_mmio(mine) == 0
+    }
+}
+
+test "the two union arms overlap at byte 32" {
+    provide { std.Unsafe } {
+        let r = Run.zero()
+        r.exit.io = ExitIo { direction: 0x11, size: 0x22, port: 0x4433, count: 0x88776655, data_offset: 0 }
+        assert r.exit.mmio.phys_addr == 0x8877665544332211
+        assert r.exit.padding[0] == 0x11
+        assert r.exit.padding[3] == 0x44
+    }
+}
+
+test "a zeroed segment reaches C with zero padding" {
+    provide { Oracle } {
+        assert Oracle.segment_nonzero_bytes(Segment.zero()) == 0
+    }
+}

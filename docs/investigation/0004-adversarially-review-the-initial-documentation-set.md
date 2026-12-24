@@ -31,6 +31,7 @@ created: 2026-12-24
   - [Follow-up: tracker and restructure](#follow-up-tracker-and-restructure)
   - [Follow-up: remaining findings](#follow-up-remaining-findings)
   - [Follow-up: author decisions](#follow-up-author-decisions)
+  - [Follow-up: tooling](#follow-up-tooling)
 - [References](#references)
 <!-- markdownlint-restore -->
 <!--toc:end-->
@@ -303,6 +304,10 @@ The author decided the remaining design questions on 2026-12-24.
 | P4 | `docs/evidence/` is published. The README no longer names a licence, because the project will probably be multi-licensed |
 
 Still open: the `just` recipes that CONTRIBUTING recommends, and a CI job for Docz validation.
+
+### Follow-up: tooling
+
+The last two items are closed. The `just` recipes work again, `just lint` includes `docz validate --strict`, and CI runs it. E4 is also answered: P00 confirmed the compiler does not enforce declared dependencies, and `tools/depcheck` now does. E5 is answered too: Blood 0.0.21 builds with no `clang` on PATH.
 
 <!--docz:recommendation:end-->
 

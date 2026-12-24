@@ -1,0 +1,7 @@
+
+test "refused: forgetting to close" {
+    provide { owner.Host.Fake } {
+        let k = owner.Kvm.open()?
+        assert owner.Fake.open_fds() == 1
+    }
+}

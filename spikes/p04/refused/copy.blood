@@ -1,0 +1,9 @@
+
+test "refused: a second handle to one descriptor" {
+    provide { owner.Host.Fake } {
+        let a = owner.Kvm.open()?
+        let b = a
+        a.close()
+        b.close()
+    }
+}

@@ -7,7 +7,8 @@ issues, propose changes, and submit pull requests.
 
 ```bash
 mise install                      # toolchain pinned in mise.toml
-just lint                         # lint
+just lint                         # markdown, YAML, workflows and docz
+just test                         # Phase 0 spikes; needs the Blood toolchain
 ```
 
 `just --list` enumerates every recipe.
@@ -35,6 +36,7 @@ git clone https://github.com/donaldgifford/blood-vmm.git
 cd blood-vmm
 mise install
 just lint    # runs linters
+just test    # runs the spikes
 ```
 
 ## Making Changes
@@ -61,7 +63,7 @@ Types: `feat`, `fix`, `docs`, `chore`, `refactor`
 
 Follow [Conventional Commits](https://www.conventionalcommits.org/):
 
-```
+```text
 feat(cmd): add plan document type
 fix(template): truncate slug at word boundary
 docs: update README with configuration reference
@@ -69,7 +71,8 @@ test(index): add dry-run edge case tests
 ```
 
 Format:
-```
+
+```text
 <type>(<scope>): <imperative subject>
 
 <optional body explaining why, not what>
@@ -85,5 +88,5 @@ Push your branch and open a PR against `main`. The PR description should:
 
 ## License
 
-By contributing you agree that your contributions will be licensed under the
-[Apache 2.0 License](LICENSE).
+The licence is not yet chosen. See the README. Contributions will be licensed
+under whatever the project adopts.

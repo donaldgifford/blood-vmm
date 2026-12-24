@@ -1,0 +1,195 @@
+namespace p02
+
+// Hand-authored subset of the Linux x86_64 KVM UAPI. IMPL-0001 allows this
+// for Phase 0 as long as it matches C exactly. fixture.c is the oracle.
+
+@repr(C) @derive(Copy)
+pub struct MemoryRegion {
+    slot: u32
+    flags: u32
+    guest_phys_addr: u64
+    memory_size: u64
+    userspace_addr: u64
+}
+
+@repr(C) @derive(Copy)
+pub struct Regs {
+    rax: u64
+    rbx: u64
+    rcx: u64
+    rdx: u64
+    rsi: u64
+    rdi: u64
+    rsp: u64
+    rbp: u64
+    r8: u64
+    r9: u64
+    r10: u64
+    r11: u64
+    r12: u64
+    r13: u64
+    r14: u64
+    r15: u64
+    rip: u64
+    rflags: u64
+}
+
+@repr(C) @derive(Copy)
+pub struct Segment {
+    base: u64
+    limit: u32
+    selector: u16
+    kind: u8
+    present: u8
+    dpl: u8
+    db: u8
+    s: u8
+    l: u8
+    g: u8
+    avl: u8
+    unusable: u8
+    padding: u8
+}
+
+@repr(C) @derive(Copy)
+pub struct DescriptorTable {
+    base: u64
+    limit: u16
+    padding: [u16; 3]
+}
+
+@repr(C) @derive(Copy)
+pub struct Sregs {
+    cs: Segment
+    ds: Segment
+    es: Segment
+    fs: Segment
+    gs: Segment
+    ss: Segment
+    tr: Segment
+    ldt: Segment
+    gdt: DescriptorTable
+    idt: DescriptorTable
+    cr0: u64
+    cr2: u64
+    cr3: u64
+    cr4: u64
+    cr8: u64
+    efer: u64
+    apic_base: u64
+    interrupt_bitmap: [u64; 4]
+}
+
+@repr(C) @derive(Copy)
+pub struct ExitIo {
+    direction: u8
+    size: u8
+    port: u16
+    count: u32
+    data_offset: u64
+}
+
+@repr(C) @derive(Copy)
+pub struct ExitMmio {
+    phys_addr: u64
+    data: [u8; 8]
+    len: u32
+    is_write: u8
+}
+
+/// The exit union. Only the two arms the first guest needs are named.
+@repr(C, union) @derive(Copy)
+pub struct Exit {
+    io: ExitIo
+    mmio: ExitMmio
+    padding: [u8; 256]
+}
+
+@repr(C) @derive(Copy)
+pub struct Run {
+    request_interrupt_window: u8
+    immediate_exit: u8
+    padding1: [u8; 6]
+    exit_reason: u32
+    ready_for_interrupt_injection: u8
+    if_flag: u8
+    flags: u16
+    cr8: u64
+    apic_base: u64
+    exit: Exit
+    kvm_valid_regs: u64
+    kvm_dirty_regs: u64
+    sync: [u8; 2048]
+}
+
+pub const CONSTANT_COUNT: u32 = 26
+
+/// Request numbers, capability IDs and exit reasons, in fixture.c's order.
+pub fn constant(index: u32) -> u64 {
+    let table: [u64; 26] = [
+        0xAE00,     // KVM_GET_API_VERSION
+        0xAE01,     // KVM_CREATE_VM
+        0xAE03,     // KVM_CHECK_EXTENSION
+        0xAE04,     // KVM_GET_VCPU_MMAP_SIZE
+        0xAE41,     // KVM_CREATE_VCPU
+        0x4020AE46, // KVM_SET_USER_MEMORY_REGION
+        0xAE47,     // KVM_SET_TSS_ADDR
+        0x4008AE48, // KVM_SET_IDENTITY_MAP_ADDR
+        0xAE80,     // KVM_RUN
+        0x8090AE81, // KVM_GET_REGS
+        0x4090AE82, // KVM_SET_REGS
+        0x8138AE83, // KVM_GET_SREGS
+        0x4138AE84, // KVM_SET_SREGS
+        3,          // KVM_CAP_USER_MEMORY
+        9,          // KVM_CAP_NR_VCPUS
+        136,        // KVM_CAP_IMMEDIATE_EXIT
+        0,          // KVM_EXIT_UNKNOWN
+        2,          // KVM_EXIT_IO
+        5,          // KVM_EXIT_HLT
+        6,          // KVM_EXIT_MMIO
+        8,          // KVM_EXIT_SHUTDOWN
+        9,          // KVM_EXIT_FAIL_ENTRY
+        10,         // KVM_EXIT_INTR
+        17,         // KVM_EXIT_INTERNAL_ERROR
+        0,          // KVM_EXIT_IO_IN
+        1,          // KVM_EXIT_IO_OUT
+    ]
+    table[index.to_u64()]
+}
+
+pub fn Segment.zero() -> Segment {
+    Segment { base: 0, limit: 0, selector: 0, kind: 0, present: 0, dpl: 0, db: 0, s: 0, l: 0, g: 0, avl: 0, unusable: 0, padding: 0 }
+}
+
+pub fn Regs.zero() -> Regs {
+    Regs { rax: 0, rbx: 0, rcx: 0, rdx: 0, rsi: 0, rdi: 0, rsp: 0, rbp: 0, r8: 0, r9: 0, r10: 0, r11: 0, r12: 0, r13: 0, r14: 0, r15: 0, rip: 0, rflags: 0 }
+}
+
+pub fn Sregs.zero() -> Sregs {
+    let seg = Segment.zero()
+    let table = DescriptorTable { base: 0, limit: 0, padding: [0; 3] }
+    Sregs { cs: seg, ds: seg, es: seg, fs: seg, gs: seg, ss: seg, tr: seg, ldt: seg, gdt: table, idt: table, cr0: 0, cr2: 0, cr3: 0, cr4: 0, cr8: 0, efer: 0, apic_base: 0, interrupt_bitmap: [0; 4] }
+}
+
+pub fn Run.zero() -> Run {
+    Run { request_interrupt_window: 0, immediate_exit: 0, padding1: [0; 6], exit_reason: 0, ready_for_interrupt_injection: 0, if_flag: 0, flags: 0, cr8: 0, apic_base: 0, exit: Exit { padding: [0; 256] }, kvm_valid_regs: 0, kvm_dirty_regs: 0, sync: [0; 2048] }
+}
+
+/// The C oracle.
+pub extern service Oracle {
+    fn sizeof(which: u32) -> u64 = "p02_sizeof";
+    fn alignof(which: u32) -> u64 = "p02_alignof";
+    fn constant(index: u32) -> u64 = "p02_constant";
+    fn constant_count() -> u32 = "p02_constant_count";
+    fn fill_region(mut r: MemoryRegion) = "p02_fill_region";
+    fn check_region(r: MemoryRegion) -> i32 = "p02_check_region";
+    fn fill_regs(mut r: Regs) = "p02_fill_regs";
+    fn check_regs(r: Regs) -> i32 = "p02_check_regs";
+    fn fill_sregs(mut r: Sregs) = "p02_fill_sregs";
+    fn check_sregs(r: Sregs) -> i32 = "p02_check_sregs";
+    fn fill_run_io(mut r: Run) = "p02_fill_run_io";
+    fn check_run_io(r: Run) -> i32 = "p02_check_run_io";
+    fn fill_run_mmio(mut r: Run) = "p02_fill_run_mmio";
+    fn check_run_mmio(r: Run) -> i32 = "p02_check_run_mmio";
+    fn segment_nonzero_bytes(s: Segment) -> i32 = "p02_segment_nonzero_bytes";
+}

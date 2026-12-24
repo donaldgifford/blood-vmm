@@ -92,7 +92,7 @@ blood-vmm/
     kvm/                     system, VM, vCPU, exits, capability policy
     vm_memory/               guest ranges, regions, access rules
     vm_device/               bus and device interface
-    machine/                 slot leases, worker lifecycle, exit dispatch, teardown
+    machine/                 region plan, worker lifecycle, exit dispatch, teardown
       arch/x86_64/           register and CPU setup
     vm_allocator/            MMIO and IRQ reservations
     linux_loader/            kernel image and boot parameters
@@ -109,6 +109,7 @@ blood-vmm/
     boot_linux/
   tools/
     abi_check/               C oracle and report comparator
+    depcheck/                dependency allowlist check
     bindgen/                 pinned inputs, allowlist and emitter
   spikes/
     p00/                     one runnable directory per experiment
@@ -139,7 +140,7 @@ blood-vmm/
 
 No lower-level package imports the composition library. A downstream application such as `blood-firecracker` consumes `blood-vmm` and lives outside this workspace.
 
-By default `machine` holds the slot lease. If Blood cannot restrict the slot call to trusted consumers, `kvm` holds the lease on the `vmm_sys` mapping instead, which keeps the call and its lease owner together until the language supports a clean split. Never export an unchecked safe-looking operation to preserve a directory boundary.
+The `kvm` VM owner holds the `vmm_sys` mapping behind each slot, so the slot call and the owner of its RAM share a package. [P04](../evidence/p04.md) showed a lease held outside that package could be released through the wrong VM. DESIGN-0001 has the detail. Never export an unchecked safe-looking operation to preserve a directory boundary.
 
 ### Wrappers
 
@@ -194,9 +195,11 @@ No existing interface changes. This design constrains which package may import w
 
 External contributions can run the ordinary lane. Run reviewed revisions on a disposable KVM worker with access to the device and no deployment credentials. Print skipped hardware tests explicitly. A required hardware job fails on a missing device. Preserve machine-readable summaries and bounded logs. Avoid guest RAM dumps by default.
 
+Blood 0.0.21 accepts a use of any workspace member whether or not it is declared, so the compiler does not enforce the dependency table. `tools/depcheck/depcheck.sh` does. It reads the real package dependencies from `blood map --deps` and fails on any pair the allowlist lacks. P00 proves it rejects an undeclared use.
+
 Dependency checks cover three cases:
 
-- An import with no declared dependency fails.
+- An import the allowlist does not permit fails.
 - Verification code linked into a package fails.
 - Wrapper code with no accepted ADR fails.
 
@@ -220,10 +223,8 @@ Record the pinned compiler, host boundary and memory model as separate ADRs when
 <!--docz:open-questions:start-->
 ## Open Questions
 
-- Does the Blood build reject an undeclared import? The INV-0001 trial suggests it may not. If not, what enforces the dependency table?
 - Can package visibility restrict the slot call to trusted consumers?
 - What language is the binding generator written in, given that it must evaluate C macros?
-- Which C compiler builds the oracle? Both measurements so far used GCC. IMPL-0001 asked for Clang.
 - Is `native/` inside the package the right home for a wrapper, and how is a Rust wrapper built from a Blood workspace?
 - When does a package move to its own repository?
 

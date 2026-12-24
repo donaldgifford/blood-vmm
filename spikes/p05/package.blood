@@ -1,0 +1,9 @@
+Package {
+    name: "p05"
+    version: "0.1.0"
+    entry: "p05.main"
+    toolchain: "0.0.21"
+    ffi: Ffi {
+        symbols: ["open", "ioctl", "close", "fcntl"]
+    }
+}

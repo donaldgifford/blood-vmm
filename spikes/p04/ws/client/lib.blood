@@ -1,0 +1,11 @@
+namespace client
+
+/// A caller in another package. It can reach only what `owner` exports.
+pub fn boot(pages: u64) -> u64 needs { owner.Host } fails { std.os.Errno, owner.Refused } {
+    let kvm = owner.Kvm.open()?
+    defer owner.Kvm.close(move kvm)
+    let vm = kvm.create_vm()?
+    defer owner.Vm.close(move vm)
+    vm.add_region(0, 0, pages * owner.PAGE)?
+    vm.region_count()
+}

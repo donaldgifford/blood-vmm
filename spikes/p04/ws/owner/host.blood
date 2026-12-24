@@ -1,0 +1,250 @@
+namespace owner
+
+pub const EBADF: i32 = 9
+pub const ENOMEM: i32 = 12
+pub const EACCES: i32 = 13
+pub const EFAULT: i32 = 14
+pub const EINVAL: i32 = 22
+pub const PAGE: u64 = 4096
+pub const KVM_API_VERSION: i32 = 12
+
+pub const OP_OPEN: u8 = 1
+pub const OP_MAP: u8 = 2
+pub const OP_SET: u8 = 3
+pub const OP_DELETE: u8 = 4
+
+/// Proof that a host call comes from this package. Other packages can name
+/// `Host`, because their functions must list it in `needs`, but they cannot
+/// build a `Key`, so they cannot call its operations.
+@derive(Copy)
+pub struct Key { priv sealed: u8 }
+
+priv fn key() -> Key { Key { sealed: 0 } }
+
+/// The host operations the owners need. The real layer over libc belongs to
+/// P05 and P07. This spike only supplies the fake.
+pub service Host {
+    fn open_kvm(key: Key) -> i32 fails { std.os.Errno };
+    fn api_version(key: Key, kvm: i32) -> i32 fails { std.os.Errno };
+    fn create_vm(key: Key, kvm: i32) -> i32 fails { std.os.Errno };
+    fn close(key: Key, fd: i32) -> i32;
+    fn map(key: Key, len: u64) -> u64 fails { std.os.Errno };
+    fn unmap(key: Key, addr: u64, len: u64) -> i32;
+    fn set_region(key: Key, vm: i32, slot: u32, gpa: u64, len: u64, addr: u64) -> i32;
+    fn kick(key: Key) -> i32;
+}
+
+/// Steers the fake host and reads its ledger.
+pub service Fake {
+    /// Makes the next call of `op` fail once with `code`.
+    fn fail_next(op: u8, code: i32);
+    fn set_api_version(v: i32);
+    /// Every host call in order.
+    fn trace() -> str;
+    fn open_fds() -> u64;
+    fn live_maps() -> u64;
+    fn live_slots() -> u64;
+    fn closes() -> u64;
+    fn unmaps() -> u64;
+    fn deletes() -> u64;
+    fn kicks() -> u64;
+    /// Closes of a descriptor that was not open, plus unmaps of a range that
+    /// was not mapped.
+    fn bad_releases() -> u64;
+    /// Unmaps of RAM that a live slot still pointed at.
+    fn dangling() -> u64;
+}
+
+@derive(Copy)
+struct FakeSlot { vm: i32, slot: u32, addr: u64 }
+
+@derive(Copy)
+struct FakeMap { addr: u64, len: u64 }
+
+struct FakeState {
+    next_fd: i32
+    next_addr: u64
+    api_version: i32
+    fail_op: u8
+    fail_code: i32
+    fds: Vec<i32>
+    maps: Vec<FakeMap>
+    slots: Vec<FakeSlot>
+    trace: str
+    closes: u64
+    unmaps: u64
+    deletes: u64
+    kicks: u64
+    bad_releases: u64
+    dangling: u64
+}
+
+fn fake_empty() -> FakeState {
+    FakeState { next_fd: 0, next_addr: 0x100000, api_version: KVM_API_VERSION, fail_op: 0, fail_code: 0, fds: Vec.new(), maps: Vec.new(), slots: Vec.new(), trace: "", closes: 0, unmaps: 0, deletes: 0, kicks: 0, bad_releases: 0, dangling: 0 }
+}
+
+fn note(mut st: FakeState, what: str, n: u64) {
+    let before = st.trace.clone()
+    st.trace = if before.len() == 0 { "$what:$n" } else { "$before $what:$n" }
+}
+
+/// Returns the injected error for `op`, once.
+fn injected(mut st: FakeState, op: u8) -> i32 {
+    if st.fail_op != op { return 0 }
+    st.fail_op = 0
+    st.fail_code
+}
+
+fn fd_index(st: FakeState, fd: i32) -> i64 {
+    let found: i64 = -1
+    for i in 0..st.fds.len() {
+        if st.fds[i] == fd { found = i.to_i64() }
+    }
+    found
+}
+
+fn new_fd(mut st: FakeState) -> i32 {
+    let fd = st.next_fd
+    st.next_fd = fd + 1
+    st.fds.push(fd)
+    fd
+}
+
+fn fake_open(mut st: FakeState) -> i32 {
+    let code = injected(mut st, OP_OPEN)
+    if code != 0 { return 0 - code }
+    let fd = new_fd(mut st)
+    note(mut st, "open", fd.to_u64())
+    fd
+}
+
+fn fake_create_vm(mut st: FakeState, kvm: i32) -> i32 {
+    if fd_index(st, kvm) < 0 { return 0 - EBADF }
+    let fd = new_fd(mut st)
+    note(mut st, "vm", fd.to_u64())
+    fd
+}
+
+fn fake_close(mut st: FakeState, fd: i32) -> i32 {
+    let at = fd_index(st, fd)
+    if at < 0 {
+        st.bad_releases = st.bad_releases + 1
+        note(mut st, "badclose", 0)
+        return 0 - EBADF
+    }
+    let open: Vec<i32> = Vec.new()
+    for f in st.fds { if f != fd { open.push(f) } }
+    st.fds = move open
+    // Closing a VM descriptor destroys the VM and its slots.
+    let kept: Vec<FakeSlot> = Vec.new()
+    for s in st.slots { if s.vm != fd { kept.push(s) } }
+    st.slots = move kept
+    st.closes = st.closes + 1
+    note(mut st, "close", fd.to_u64())
+    0
+}
+
+fn fake_map(mut st: FakeState, len: u64) -> u64 {
+    let code = injected(mut st, OP_MAP)
+    if code != 0 { return 0 }
+    let addr = st.next_addr
+    st.next_addr = addr + len + PAGE
+    st.maps.push(FakeMap { addr, len })
+    note(mut st, "map", addr)
+    addr
+}
+
+fn fake_unmap(mut st: FakeState, addr: u64, len: u64) -> i32 {
+    let kept: Vec<FakeMap> = Vec.new()
+    let hit = false
+    for m in st.maps {
+        if m.addr == addr && m.len == len { hit = true } else { kept.push(m) }
+    }
+    if !hit {
+        st.bad_releases = st.bad_releases + 1
+        note(mut st, "badunmap", addr)
+        return 0 - EINVAL
+    }
+    st.maps = move kept
+    for s in st.slots { if s.addr == addr { st.dangling = st.dangling + 1 } }
+    st.unmaps = st.unmaps + 1
+    note(mut st, "unmap", addr)
+    0
+}
+
+fn fake_set_region(mut st: FakeState, vm: i32, slot: u32, len: u64, addr: u64) -> i32 {
+    if fd_index(st, vm) < 0 { return 0 - EBADF }
+    if len == 0 {
+        let code = injected(mut st, OP_DELETE)
+        if code != 0 { return 0 - code }
+        let kept: Vec<FakeSlot> = Vec.new()
+        for s in st.slots { if !(s.vm == vm && s.slot == slot) { kept.push(s) } }
+        st.slots = move kept
+        st.deletes = st.deletes + 1
+        note(mut st, "delete", slot.to_u64())
+        return 0
+    }
+    let code = injected(mut st, OP_SET)
+    if code != 0 { return 0 - code }
+    let mapped = false
+    for m in st.maps { if m.addr == addr { mapped = true } }
+    if !mapped { return 0 - EFAULT }
+    st.slots.push(FakeSlot { vm, slot, addr })
+    note(mut st, "set", slot.to_u64())
+    0
+}
+
+/// A host that only keeps books. Each `provide` starts from an empty ledger.
+pub layer Host.Fake: Host, Fake {
+    let state: std.sync.Shared<std.sync.Mutex<FakeState>> = std.sync.Shared.new_mutex<FakeState>(fake_empty())
+
+    fn open_kvm(key: Key) -> i32 fails { std.os.Errno } {
+        let r = std.sync.Shared.with_mutex<FakeState, i32>(state, |mut st: FakeState| -> i32 { fake_open(mut st) })
+        if r < 0 { fail std.os.Errno { code: 0 - r } }
+        r
+    }
+    fn api_version(key: Key, kvm: i32) -> i32 fails { std.os.Errno } {
+        let r = std.sync.Shared.with_mutex<FakeState, i32>(state, |mut st: FakeState| -> i32 { if fd_index(st, kvm) < 0 { 0 - EBADF } else { st.api_version } })
+        if r < 0 { fail std.os.Errno { code: 0 - r } }
+        r
+    }
+    fn create_vm(key: Key, kvm: i32) -> i32 fails { std.os.Errno } {
+        let r = std.sync.Shared.with_mutex<FakeState, i32>(state, |mut st: FakeState| -> i32 { fake_create_vm(mut st, kvm) })
+        if r < 0 { fail std.os.Errno { code: 0 - r } }
+        r
+    }
+    fn close(key: Key, fd: i32) -> i32 {
+        std.sync.Shared.with_mutex<FakeState, i32>(state, |mut st: FakeState| -> i32 { fake_close(mut st, fd) })
+    }
+    fn map(key: Key, len: u64) -> u64 fails { std.os.Errno } {
+        let r = std.sync.Shared.with_mutex<FakeState, u64>(state, |mut st: FakeState| -> u64 { fake_map(mut st, len) })
+        if r == 0 { fail std.os.Errno { code: ENOMEM } }
+        r
+    }
+    fn unmap(key: Key, addr: u64, len: u64) -> i32 {
+        std.sync.Shared.with_mutex<FakeState, i32>(state, |mut st: FakeState| -> i32 { fake_unmap(mut st, addr, len) })
+    }
+    fn set_region(key: Key, vm: i32, slot: u32, gpa: u64, len: u64, addr: u64) -> i32 {
+        std.sync.Shared.with_mutex<FakeState, i32>(state, |mut st: FakeState| -> i32 { fake_set_region(mut st, vm, slot, len, addr) })
+    }
+    fn kick(key: Key) -> i32 {
+        std.sync.Shared.with_mutex<FakeState, i32>(state, |mut st: FakeState| -> i32 { st.kicks = st.kicks + 1; note(mut st, "kick", st.kicks); 0 })
+    }
+
+    fn fail_next(op: u8, code: i32) {
+        std.sync.Shared.with_mutex<FakeState, ()>(state, |mut st: FakeState| { st.fail_op = op; st.fail_code = code })
+    }
+    fn set_api_version(v: i32) {
+        std.sync.Shared.with_mutex<FakeState, ()>(state, |mut st: FakeState| { st.api_version = v })
+    }
+    fn trace() -> str { std.sync.Shared.with_mutex<FakeState, str>(state, |mut st: FakeState| -> str { st.trace.clone() }) }
+    fn open_fds() -> u64 { std.sync.Shared.with_mutex<FakeState, u64>(state, |mut st: FakeState| -> u64 { st.fds.len() }) }
+    fn live_maps() -> u64 { std.sync.Shared.with_mutex<FakeState, u64>(state, |mut st: FakeState| -> u64 { st.maps.len() }) }
+    fn live_slots() -> u64 { std.sync.Shared.with_mutex<FakeState, u64>(state, |mut st: FakeState| -> u64 { st.slots.len() }) }
+    fn closes() -> u64 { std.sync.Shared.with_mutex<FakeState, u64>(state, |mut st: FakeState| -> u64 { st.closes }) }
+    fn unmaps() -> u64 { std.sync.Shared.with_mutex<FakeState, u64>(state, |mut st: FakeState| -> u64 { st.unmaps }) }
+    fn deletes() -> u64 { std.sync.Shared.with_mutex<FakeState, u64>(state, |mut st: FakeState| -> u64 { st.deletes }) }
+    fn kicks() -> u64 { std.sync.Shared.with_mutex<FakeState, u64>(state, |mut st: FakeState| -> u64 { st.kicks }) }
+    fn bad_releases() -> u64 { std.sync.Shared.with_mutex<FakeState, u64>(state, |mut st: FakeState| -> u64 { st.bad_releases }) }
+    fn dangling() -> u64 { std.sync.Shared.with_mutex<FakeState, u64>(state, |mut st: FakeState| -> u64 { st.dangling }) }
+}
