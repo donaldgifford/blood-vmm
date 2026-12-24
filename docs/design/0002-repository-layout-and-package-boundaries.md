@@ -19,6 +19,9 @@ created: 2026-12-24
   - [Non-Goals](#non-goals)
 - [Background](#background)
 - [Detailed Design](#detailed-design)
+  - [Layout](#layout)
+  - [Package dependencies](#package-dependencies)
+  - [Wrappers](#wrappers)
   - [Binding generation](#binding-generation)
 - [API / Interface Changes](#api--interface-changes)
 - [Data Model](#data-model)
@@ -32,7 +35,9 @@ created: 2026-12-24
 <!--docz:overview:start-->
 ## Overview
 
-Build each package in Blood with its own tests, API documentation and a consumer example. Package directory names below are provisional. Keep generated bindings and typed wrappers under the same review and CI process. Use an example to drive each new public API. The tree is a target layout. Create directories as working code lands. Validate the actual Blood workspace manifest and package discovery in P00 before committing conventions.
+One workspace holds every package, each with its own tests, API documentation and a consumer example. This design fixes where things live, which package may import which, how KVM bindings are generated and what CI must prove.
+
+Package directory names are provisional. The tree is a target layout. Create directories as working code lands. Validate the actual Blood workspace manifest and package discovery in P00 before committing conventions.
 
 <!--docz:overview:end-->
 
@@ -41,7 +46,12 @@ Build each package in Blood with its own tests, API documentation and a consumer
 <!--docz:goals:start-->
 ### Goals
 
-- Test guest memory and devices on hosts without KVM.
+- Each package builds, tests and is consumed on its own.
+- Dependencies point one way and the build rejects a violation.
+- Guest memory and device logic are testable on hosts without KVM.
+- A consumer builds from checked-in Blood declarations with no generator, no verification code and no matching running kernel.
+- Generated bindings are reproducible from a recorded input manifest.
+- A wrapper, where one is needed, is confined to one package and visible in review.
 
 <!--docz:goals:end-->
 
@@ -49,27 +59,34 @@ Build each package in Blood with its own tests, API documentation and a consumer
 ### Non-Goals
 
 - Scaffolding every planned package before its first consumer.
+- Splitting packages into separate repositories. RFC-0001 leaves that for later.
+- Applications, command-line tools and management APIs.
+- Final package names.
 
 <!--docz:non-goals:end-->
 
 <!--docz:background:start-->
 ## Background
 
-[INV-0001](../investigation/0001-prepare-blood-vmm-for-phase-0.md) · [RFC-0001](../rfc/0001-build-reusable-kvm-components-in-blood.md) · [INV-0002](../investigation/0002-evaluate-blood-and-rust-vmm-precedents.md)
+[RFC-0001](../rfc/0001-build-reusable-kvm-components-in-blood.md) maps each rust-vmm crate to a Blood package. [INV-0002](../investigation/0002-evaluate-blood-and-rust-vmm-precedents.md) reviewed how rust-vmm separates bindings, ioctls and memory.
+
+[INV-0001](../investigation/0001-prepare-blood-vmm-for-phase-0.md) tried a two-member Blood workspace on 0.0.21. Both build profiles worked and a missing dependency failed the check. A call into a package that was not yet declared as a dependency passed the check. The dependency rules below therefore have no demonstrated enforcement yet.
 
 <!--docz:background:end-->
 
 <!--docz:detailed-design:start-->
 ## Detailed Design
 
+### Layout
+
 ```text
 blood-vmm/
   README.md
   docs/
-    adr/                     accepted decisions and supersession history
+    adr/                     accepted decisions, one per wrapper
     evidence/                small reviewed experiment summaries
   pkg/
-    vmm_sys/                 owned fds, mappings, errno, platform FFI
+    vmm_sys/                 owned descriptors, mappings, errno, platform FFI
     kvm_bindings/
       x86_64/                generated types, requests, capability IDs
     kvm/                     system, VM, vCPU, exits, capability policy
@@ -100,20 +117,7 @@ blood-vmm/
     stress/                  repeated teardown and concurrency
 ```
 
-### Binding generation
-
-1. Record the kernel source revision, exported UAPI header hashes, target triple, compiler, flags and generator revision. Generate against a clean exported header tree.
-2. Begin with a reviewed allowlist of the requests and fields in P02 and P07. Evaluate ioctl macros with the target C compiler. Use verified Blood accessors for opaque layouts. Leave unrepresentable fields unavailable.
-3. Emit deterministic, architecture-specific Blood declarations. Normalize paths, sort declarations stably and omit timestamps. Keep hand-written wrappers separate.
-4. Compile a separate C oracle and compare field offsets, sizes, signedness, union overlap and request numbers. A round trip through C catches errors hidden by equal sizes.
-5. Commit generated output and input manifest. CI regenerates twice, compares both runs, then checks the committed tree. Runtime capability checks still apply on every host.
-
-A hand-authored subset is acceptable for Phase 0 with exact conformance. Automate before widening coverage. Release consumers should not need a generator or a matching running kernel to compile.
-
-<!--docz:detailed-design:end-->
-
-<!--docz:api-changes:start-->
-## API / Interface Changes
+### Package dependencies
 
 | Package | Direct internal dependencies | Review boundary |
 | --- | --- | --- |
@@ -125,21 +129,52 @@ A hand-authored subset is acceptable for Phase 0 with exact conformance. Automat
 | vm_allocator, vm_superio | None initially | Pure range and register logic |
 | linux_loader | vm_memory | Writes through bounded initialization access |
 | event_manager | vmm_sys | Owns poll registrations and wakeups |
+| virtio_bindings | None | Generated Blood declarations |
 | virtio_queue | virtio_bindings, vm_memory | Untrusted descriptor checks |
 | virtio_device | virtio_queue, virtio_bindings, event_manager, vm_memory | No KVM handles |
-| virtio_bindings | None | Generated Blood declarations |
 | blood_vmm | machine and selected providers | Composes a VM behind a public library API |
 
-A downstream application such as `blood-firecracker` consumes `blood-vmm`. Keep CLI, process policy and management APIs outside this workspace. No lower-level package imports the composition library.
+No lower-level package imports the composition library. A downstream application such as `blood-firecracker` consumes `blood-vmm` and lives outside this workspace.
 
-If a package cannot expose a slot call only to trusted consumers, keep that call and its lease owner together in the KVM package until the language supports a clean split. Avoid exporting an unchecked safe-looking operation to preserve a directory boundary.
+If a package cannot expose a slot call only to trusted consumers, keep that call and its lease owner together until the language supports a clean split. Never export an unchecked safe-looking operation to preserve a directory boundary.
+
+### Wrappers
+
+Packages are Blood first. [INV-0005](../investigation/0005-classify-each-package-as-pure-blood-or-wrapped.md) tracks which capabilities each package needs and whether Blood provides them. A wrapper exists only after an ADR accepts it.
+
+- Wrapper source lives inside the package that needs it, in a `native/` subdirectory. The location is provisional.
+- A wrapper exposes fixed signatures and carries no guest policy.
+- Its ADR names the upstream Blood change that removes it and the test that proves it can go.
+- C used only to verify Blood against Linux headers is not a wrapper. It lives in `tools/` and `tests/` and is never linked into a package.
+
+### Binding generation
+
+1. Record the kernel source revision, exported UAPI header hashes, target triple, compiler, flags and generator revision. Generate against a clean exported header tree.
+2. Begin with a reviewed allowlist of the requests and fields in P02 and P07. Evaluate ioctl macros with the target C compiler. Use verified Blood accessors for opaque layouts. A field Blood cannot represent stays unavailable until an ADR decides how to reach it.
+3. Emit deterministic, architecture-specific Blood declarations. Normalize paths, sort declarations stably and omit timestamps. Keep hand-written wrappers separate.
+4. Compile a separate C oracle and compare field offsets, sizes, signedness, union overlap and request numbers. A round trip through C catches errors hidden by equal sizes.
+5. Commit generated output and input manifest. CI regenerates twice, compares both runs, then checks the committed tree. Runtime capability checks still apply on every host.
+
+A hand-authored subset is acceptable for Phase 0 with exact conformance. Automate before widening coverage.
+
+<!--docz:detailed-design:end-->
+
+<!--docz:api-changes:start-->
+## API / Interface Changes
+
+No existing interface changes. This design constrains which package may import which. It defines no public API of its own. The KVM, memory and machine contracts are in [DESIGN-0001](../design/0001-kvm-ownership-and-execution.md). Each later package gets its API from its own design.
 
 <!--docz:api-changes:end-->
 
 <!--docz:data-model:start-->
 ## Data Model
 
-Keep the generated declarations, input manifest and C report together by target. Identify fields by structure and member path.
+| Artifact | Contents | Location |
+| --- | --- | --- |
+| Binding input manifest | Kernel revision, header hashes, target triple, compiler, flags, generator revision | Beside the generated declarations, per target |
+| C oracle report | Size, alignment, offset and request number, keyed by structure and member path | Beside the manifest |
+| Evidence record | Fields defined in IMPL-0001 | `docs/evidence/` |
+| Package classification | Capability and package status with ADR links | INV-0005 |
 
 <!--docz:data-model:end-->
 
@@ -148,35 +183,53 @@ Keep the generated declarations, input manifest and C report together by target.
 
 | Lane | Runs | Required evidence |
 | --- | --- | --- |
-| Ordinary Linux | Every change | Native debug and optimized tests, simulated failures, range and exit fixtures, dependency checks and clean consumer builds with verification fixtures excluded |
-| ABI | Changes to tools, bindings, compiler or FFI declarations | Regeneration diff, C comparison and intentional mismatch test |
-| KVM | Trusted changes on isolated Linux runner | API/version probe, guest transcript, busy stop, resource ledger |
-| Stress | Scheduled and before release | Repeated start/stop, fault injection, concurrent queue checks when enabled |
-| Upgrade | Candidate compiler or UAPI revision | Old/new comparison of all applicable lanes, generated diff and explanation |
+| Ordinary Linux | Every change | Development and optimized tests, simulated failures, range and exit fixtures, dependency checks and clean consumer builds with verification fixtures excluded |
+| ABI | Changes to tools, bindings, compiler, FFI declarations or wrappers | Regeneration diff, C comparison and intentional mismatch test |
+| KVM | Trusted changes on an isolated Linux runner | API and version probe, guest transcript, busy stop, resource ledger |
+| Stress | Scheduled and before release | Repeated start and stop, fault injection, concurrent queue checks when enabled |
+| Upgrade | Candidate compiler or UAPI revision | Old and new comparison of all applicable lanes, generated diff, and a recheck of every wrapper's removal test |
 
 External contributions can run the ordinary lane. Run reviewed revisions on a disposable KVM worker with access to the device and no deployment credentials. Print skipped hardware tests explicitly. A required hardware job fails on a missing device. Preserve machine-readable summaries and bounded logs. Avoid guest RAM dumps by default.
 
-Each unsafe operation needs an owner, valid address range, alignment, concurrency rule, release condition and regression test. Document each platform symbol and grant it explicitly. Check package manifests and link inputs for foreign sources, prebuilt helpers and verification dependencies. Test that a forbidden dependency fails the check. Record the pinned compiler, host boundary and memory model as separate ADRs when evidence supports them.
+Dependency checks cover three cases:
+
+- An import with no declared dependency fails.
+- Verification code linked into a package fails.
+- Wrapper code with no accepted ADR fails.
+
+Each unsafe operation needs an owner, valid address range, alignment, concurrency rule, release condition and regression test. Document each platform symbol and grant it explicitly.
 
 <!--docz:testing:end-->
 
 <!--docz:rollout:start-->
 ## Migration / Rollout Plan
 
-After P00, land the first verified operations in `vmm_sys` and declarations in `kvm_bindings`. Build `kvm` and `vm_memory` against them. Keep experimental harnesses in spikes. Use P07 and normal P11 to validate the assembled packages before advertising single-vCPU support.
+1. P00 settles the workspace manifest and discovery conventions.
+2. Land the first verified operations in `vmm_sys` and declarations in `kvm_bindings`.
+3. Build `kvm` and `vm_memory` against them. Keep experimental harnesses in `spikes/`.
+4. Use P07 and normal P11 to validate the assembled packages before advertising single-vCPU support.
+5. Add each later package with its first consumer, in the order [IMPL-0002](../impl/0002-delivery-roadmap.md) gives.
+
+Record the pinned compiler, host boundary and memory model as separate ADRs when evidence supports them.
 
 <!--docz:rollout:end-->
 
 <!--docz:open-questions:start-->
 ## Open Questions
 
-Can package visibility enforce the trusted slot boundary? Can a clean consumer build each package using only its declared dependencies?
+- Does the Blood build reject an undeclared import? The INV-0001 trial suggests it may not. If not, what enforces the dependency table?
+- Can package visibility restrict the slot call to trusted consumers?
+- Which packages hold `Bus`, the exit dispatcher, `StopHandle` and x86 machine setup? None of them appears in the table above.
+- What language is the binding generator written in, given that it must evaluate C macros?
+- Which C compiler builds the oracle? Both measurements so far used GCC. IMPL-0001 asked for Clang.
+- Is `native/` inside the package the right home for a wrapper, and how is a Rust wrapper built from a Blood workspace?
+- When does a package move to its own repository?
 
 <!--docz:open-questions:end-->
 
 <!--docz:references:start-->
 ## References
 
-[DESIGN-0001](../design/0001-kvm-ownership-and-execution.md) · [IMPL-0001](../impl/0001-phase-0-feasibility-experiments.md) · [IMPL-0002](../impl/0002-delivery-roadmap.md)
+[RFC-0001](../rfc/0001-build-reusable-kvm-components-in-blood.md) · [DESIGN-0001](../design/0001-kvm-ownership-and-execution.md) · [IMPL-0001](../impl/0001-phase-0-feasibility-experiments.md) · [IMPL-0002](../impl/0002-delivery-roadmap.md) · [INV-0001](../investigation/0001-prepare-blood-vmm-for-phase-0.md) · [INV-0005](../investigation/0005-classify-each-package-as-pure-blood-or-wrapped.md)
 
 <!--docz:references:end-->

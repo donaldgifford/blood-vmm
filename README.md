@@ -6,8 +6,11 @@ operations, KVM bindings, typed KVM calls and guest memory. These packages
 will support the `blood-vmm` library. A future `blood-firecracker` could use
 that library to build a microVM application.
 
-All package and example code will be Blood. Direct FFI to system libraries
-such as libc is allowed. C probes are independent verification tools.
+Packages are written in Blood first, with direct FFI to system libraries
+such as libc. Where Blood cannot yet express an operation, a Rust or C
+wrapper is recorded in an ADR and tracked in the
+[package tracker](docs/investigation/0005-classify-each-package-as-pure-blood-or-wrapped.md).
+C probes are independent verification tools.
 The first integration example will exercise the public packages with a
 guest that writes `B` to port `0xe9` and halts.
 

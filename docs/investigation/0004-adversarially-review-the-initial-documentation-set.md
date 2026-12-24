@@ -28,6 +28,7 @@ created: 2026-12-24
 - [Conclusion](#conclusion)
 - [Recommendation](#recommendation)
   - [Follow-up: RFC-0001 reframed](#follow-up-rfc-0001-reframed)
+  - [Follow-up: tracker and restructure](#follow-up-tracker-and-restructure)
 - [References](#references)
 <!-- markdownlint-restore -->
 <!--toc:end-->
@@ -245,6 +246,26 @@ The other documents still carry the earlier ban and now contradict the RFC:
 | PR description | "All runtime code stays in Blood" |
 
 Recommendation 1 becomes: align these six with the RFC. Recommendation 2 is superseded.
+
+### Follow-up: tracker and restructure
+
+[INV-0005](0005-classify-each-package-as-pure-blood-or-wrapped.md) now tracks each package and capability as pure Blood or wrapped. The two designs and two plans were rewritten so each template section holds matching content, and they now agree with the RFC. The table in the previous follow-up is resolved except for the PR description.
+
+| Finding | State |
+| --- | --- |
+| D1, D2, D4 | Addressed in RFC-0001 |
+| A2 | The active documents agree again. The archive still carries no superseded notice |
+| E4 | P00 gains an undeclared-import case. DESIGN-0002 lists enforcement as an open question |
+| E5 | IMPL-0001 asks for a C compiler and records that the Clang need is unconfirmed |
+| G1 | DESIGN-0001 proposes one split and lists the conflict as an open question |
+| G2, G4 | Listed as open questions in the designs. Not decided |
+| G3, G6 | Fixed in DESIGN-0001 |
+| G5 | Fixed. Goals, data models, testing and open questions carry real content |
+| P1 | One scheme: phases 0–6, with Phase 0 split into 0a, 0b and 0c |
+| P2 | Fixed in the RFC and IMPL-0002. The INV-0002 wording remains |
+| A1, D3, E1, E2, E3, E6, E7, P3, P4 | Open |
+
+IMPL-0001 also gains a fourth result value, PASS_WITH_WRAPPER, to match the RFC's "continue with a recorded wrapper" row.
 
 <!--docz:recommendation:end-->
 
