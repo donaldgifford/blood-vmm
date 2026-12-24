@@ -1,0 +1,361 @@
+---
+id: IMPL-0002
+title: "Delivery roadmap"
+status: Draft
+author: Donald Gifford
+created: 2026-12-24
+---
+
+<!-- markdownlint-disable-file MD024 MD025 MD041 -->
+
+# IMPL-0002: Delivery roadmap
+
+<!--toc:start-->
+<!-- markdownlint-capture -->
+<!-- markdownlint-disable MD013 -->
+- [Objective](#objective)
+- [Scope](#scope)
+  - [In Scope](#in-scope)
+  - [Out of Scope](#out-of-scope)
+- [Implementation Phases](#implementation-phases)
+  - [Phase 0: Validate](#phase-0-validate)
+    - [Tasks](#tasks)
+    - [Success Criteria](#success-criteria)
+  - [Phase 1: Core packages](#phase-1-core-packages)
+    - [Tasks](#tasks-1)
+    - [Success Criteria](#success-criteria-1)
+  - [Phase 2: Managed execution](#phase-2-managed-execution)
+    - [Tasks](#tasks-2)
+    - [Success Criteria](#success-criteria-2)
+  - [Phase 3: Boot Linux](#phase-3-boot-linux)
+    - [Tasks](#tasks-3)
+    - [Success Criteria](#success-criteria-3)
+  - [Phase 4: Devices](#phase-4-devices)
+    - [Tasks](#tasks-4)
+    - [Success Criteria](#success-criteria-4)
+  - [Phase 5: blood-vmm library](#phase-5-blood-vmm-library)
+    - [Tasks](#tasks-5)
+    - [Success Criteria](#success-criteria-5)
+  - [Phase 6: Expansion](#phase-6-expansion)
+    - [Tasks](#tasks-6)
+    - [Success Criteria](#success-criteria-6)
+- [File Changes](#file-changes)
+- [Testing Plan](#testing-plan)
+- [Dependencies](#dependencies)
+  - [Order within Phase 0](#order-within-phase-0)
+  - [Parallel tracks](#parallel-tracks)
+  - [Without hardware](#without-hardware)
+- [References](#references)
+<!-- markdownlint-restore -->
+<!--toc:end-->
+
+<!--docz:objective:start-->
+## Objective
+
+**Implements:** [RFC-0001](../rfc/0001-build-reusable-kvm-components-in-blood.md) · [DESIGN-0001](../design/0001-kvm-ownership-and-execution.md) · [DESIGN-0002](../design/0002-repository-layout-and-package-boundaries.md)
+
+Order the work from the first experiment to the `blood-vmm` library. Deliver independently testable Blood packages first, then compose them. The guest examples are the integration tests.
+
+<!--docz:objective:end-->
+
+<!--docz:scope:start-->
+## Scope
+
+<!--docz:in-scope:start-->
+### In Scope
+
+- The order and merge checks for the Phase 0 experiments in [IMPL-0001](../impl/0001-phase-0-feasibility-experiments.md).
+- Phases 1–6, from the core packages to the composed library and later extensions.
+- Parallel tracks for more than one contributor.
+- The integration contracts for booting Linux and for VirtIO.
+
+<!--docz:in-scope:end-->
+
+<!--docz:out-of-scope:start-->
+### Out of Scope
+
+- Applications, including a future `blood-firecracker`.
+- Calendar commitments. No estimate here assumes a contributor count or host availability.
+- Production deployment.
+
+<!--docz:out-of-scope:end-->
+<!--docz:scope:end-->
+
+## Implementation Phases
+
+Phases are numbered 0–6. Phase 0 is the feasibility work that IMPL-0001 specifies. A package enters a later phase once [INV-0005](../investigation/0005-classify-each-package-as-pure-blood-or-wrapped.md) classifies it. A package may get its own design and implementation plan at that point, or several pure Blood packages may share one. Check a task only when evidence is available.
+
+---
+
+<!--docz:phase:start-->
+### Phase 0: Validate
+
+The tasks are review units. The numbers identify units and do not force a merge queue. A single owner coordinates changes to the generated ABI manifest. Other branches consume a checked-in fixture version until the next agreed update.
+
+<!--docz:tasks:start-->
+#### Tasks
+
+- [ ] **01 • Foundation.** Start immediately. Minimal multi-package build, CI profiles and evidence format. P00 passes.
+- [ ] **02 • C reference.** Start immediately. Reproducible header report and guest reference source. Validate the payload independently.
+- [ ] **03 • Host boundary.** After 01. P01 comparison, `vmm_sys` and explicit platform symbol grants.
+- [ ] **04 • ABI subset.** Alongside 03, after 02. Final P02 round trip after 03. Commit a small reviewed `kvm_bindings` subset.
+- [ ] **05 • Ownership.** After 01. Design the fake ledger early. Integrate P03 and P04 into `vm_memory` and the slot owner after 03.
+- [ ] **06 • Exit protocol.** After 01. Synthetic P06 corpus, then layout-specific tests after 04.
+- [ ] **07 • KVM smoke.** After 03 and the request subset of 04. Test `kvm` with P05, separating host and implementation errors.
+- [ ] **08 • First guest.** After 04–07. P07 reference parity and P11 normal cycles.
+- [ ] **09 • Cancellation.** Prototype after 01. Real P08 integration after 08, then P11 mixed lifecycle.
+- [ ] **10 • Memory ordering.** After P03. P09 reviewed contract and evidence.
+- [ ] **11 • Reactor.** After 05. P10 independent wakeup and cleanup tests.
+
+<!--docz:tasks:end-->
+
+<!--docz:criteria:start-->
+#### Success Criteria
+
+- Every gate in IMPL-0001 has a recorded status with evidence.
+- Every capability in INV-0005 that Phase 0 can answer has a status.
+- Each wrapper found has an ADR.
+
+<!--docz:criteria:end-->
+<!--docz:phase:end-->
+
+---
+
+<!--docz:phase:start-->
+### Phase 1: Core packages
+
+Start `vmm_sys` and `kvm_bindings` during Phase 0. Build `kvm` and `vm_memory` in parallel, then `machine`.
+
+<!--docz:tasks:start-->
+#### Tasks
+
+- [ ] Test `vmm_sys` and `kvm_bindings` independently.
+- [ ] Test `kvm` and `vm_memory` independently.
+- [ ] Add `vm_device` for the bus and device interface.
+- [ ] Add the `machine` owner with its x86_64 setup module.
+- [ ] Build the guest example through public packages only. Any wrapper in the link is covered by an accepted ADR.
+
+<!--docz:tasks:end-->
+
+<!--docz:criteria:start-->
+#### Success Criteria
+
+- Each package passes its own tests in both build modes.
+- The public API guest example passes P07 and normal P11, matching the Phase 0 spike results.
+- The spikes remain in place as upgrade reproducers.
+
+<!--docz:criteria:end-->
+<!--docz:phase:end-->
+
+---
+
+<!--docz:phase:start-->
+### Phase 2: Managed execution
+
+Starts after the managed worker gate. The serial model and address allocator are independent of the worker and of each other.
+
+<!--docz:tasks:start-->
+#### Tasks
+
+- [ ] Add the worker lifecycle to `machine`.
+- [ ] Build `vm_superio` with its own example.
+- [ ] Build `vm_allocator` with its own example.
+
+<!--docz:tasks:end-->
+
+<!--docz:criteria:start-->
+#### Success Criteria
+
+- A busy guest is stopped and joined.
+- Serial output is routed.
+- Overlapping resources are rejected.
+
+<!--docz:criteria:end-->
+<!--docz:phase:end-->
+
+---
+
+<!--docz:phase:start-->
+### Phase 3: Boot Linux
+
+Build the loader and x86 machine setup in parallel against a frozen memory map.
+
+Start with a fixed x86 boot protocol and one known kernel build. Agree on RAM ranges for boot parameters, command line, kernel, stack, page tables if needed and initramfs. The loader validates image bounds before writing. Machine setup owns CPU mode, supported CPUID policy, interrupts and timers. The serial model handles the register behavior the chosen console needs. Disk, network and a full device manager are not prerequisites.
+
+<!--docz:tasks:start-->
+#### Tasks
+
+- [ ] Pin the kernel image, initramfs, command line and checksums.
+- [ ] Freeze the memory map.
+- [ ] Build `linux_loader` with its own example.
+- [ ] Extend the x86_64 setup module in `machine` for CPU mode, CPUID, interrupts and timers.
+- [ ] Write a tiny init that prints a unique marker and powers off.
+
+<!--docz:tasks:end-->
+
+<!--docz:criteria:start-->
+#### Success Criteria
+
+- The pinned kernel and initramfs print the userspace marker over COM1 and request shutdown.
+- A timeout reports the last boot stage reached.
+
+<!--docz:criteria:end-->
+<!--docz:phase:end-->
+
+---
+
+<!--docz:phase:start-->
+### Phase 4: Devices
+
+The reactor follows P10. The queue follows P09 and the memory package. The VirtIO-MMIO transport and block device follow both.
+
+Begin with a split queue, one producer role and one consumer role, a fixed maximum size and no optional features. Start with a synchronous backend. Add notifications and interrupt injection only after queue correctness. Keep network access disabled for the disk demonstration.
+
+<!--docz:tasks:start-->
+#### Tasks
+
+- [ ] Build `event_manager`.
+- [ ] Build `virtio_bindings` and `virtio_queue`. Test descriptor bounds, chain limits, loops, alignment, index wrap, read/write direction, reset and notification ordering against synthetic memory.
+- [ ] Build the VirtIO-MMIO transport in `virtio_device`.
+- [ ] Add a read-only block device.
+
+<!--docz:tasks:end-->
+
+<!--docz:criteria:start-->
+#### Success Criteria
+
+- A known block is read from a disposable read-only image.
+- Malformed descriptor chains are rejected.
+
+<!--docz:criteria:end-->
+<!--docz:phase:end-->
+
+---
+
+<!--docz:phase:start-->
+### Phase 5: blood-vmm library
+
+Compose the machine, loader and selected devices behind one public API.
+
+<!--docz:tasks:start-->
+#### Tasks
+
+- [ ] Compose `blood_vmm` from the validated packages.
+- [ ] Exercise its lifecycle API from a separate Blood example.
+
+<!--docz:tasks:end-->
+
+<!--docz:criteria:start-->
+#### Success Criteria
+
+- A downstream example uses only the public API for a repeatable cold start, a bounded stop and error reporting.
+- No resources remain after it exits.
+
+<!--docz:criteria:end-->
+<!--docz:phase:end-->
+
+---
+
+<!--docz:phase:start-->
+### Phase 6: Expansion
+
+<!--docz:tasks:start-->
+#### Tasks
+
+- [ ] Evaluate SMP, ARM64, snapshots, vhost and process confinement, each on its own.
+
+<!--docz:tasks:end-->
+
+<!--docz:criteria:start-->
+#### Success Criteria
+
+- Each accepted extension has a capability matrix and native tests.
+
+<!--docz:criteria:end-->
+<!--docz:phase:end-->
+
+---
+
+<!--docz:file-changes:start-->
+## File Changes
+
+| File | Action | Description |
+| --- | --- | --- |
+| `pkg/` | Create | The low-level packages, each with tests |
+| `examples/` | Create | One example with each first public API |
+| `pkg/blood_vmm/` | Create | The composed library |
+| `docs/adr/` | Create | One ADR per wrapper and per accepted decision |
+
+The package map is in [DESIGN-0002](../design/0002-repository-layout-and-package-boundaries.md).
+
+<!--docz:file-changes:end-->
+
+<!--docz:testing:start-->
+## Testing Plan
+
+Each phase's success criteria are demonstrations. Record them in the evidence format IMPL-0001 defines. Four decision reviews sit between phases:
+
+- [ ] After P07, review whether ABI coverage is sufficient to automate generation.
+- [ ] After P11, review the actual unsafe surface, the wrapper count, stop latency distribution, failure traces and maintenance cost.
+- [ ] Before enabling devices, require the memory review and transport ordering tests.
+- [ ] Before any untrusted workload, schedule a separate isolation assessment.
+
+<!--docz:testing:end-->
+
+<!--docz:dependencies:start-->
+## Dependencies
+
+### Order within Phase 0
+
+For one developer, use P00 → P01 → P02 → P05 → P03 → P04 → P06 → P07 → normal P11 → P08 → full P11 → P09 → P10. Get an early hardware result before spending time on a full binding generator. The first guest needs neither the reactor nor the queue memory model.
+
+For several contributors, use this graph.
+
+```mermaid
+flowchart TD
+    T["P00 Toolchain"] --> F["P01 Host calls"]
+    T --> B["P02 C layouts"]
+    T --> X["P06 Synthetic exits"]
+    T --> W["P08 Worker prototype"]
+    F --> A["P02 ABI comparison"]
+    B --> A
+    A --> K["P05 Live VM"]
+    A --> E["P06 Verified parser"]
+    X --> E
+    F --> M["P03 Mapping"]
+    M --> O["P04 Ownership"]
+    M --> S["P09 Shared memory"]
+    O --> R["P10 Reactor"]
+    K --> G["P07 First guest"]
+    O --> G
+    E --> G
+    G --> N["P11 Normal cycles"]
+    G --> C["P08 Busy stop"]
+    W --> C
+    C --> L["P11 Full lifecycle"]
+    N --> L
+```
+
+### Parallel tracks
+
+| Track | First work | Follow-on | Handoff |
+| --- | --- | --- | --- |
+| A • ABI and KVM | C oracle, host call comparison, request subset | VM and register operations | Versioned ABI report and valid VM handle |
+| B • Memory and lifetime | Fake resource ledger, mappings and leases | Shared-memory review and allocator | Stable RAM and safe teardown |
+| C • Execution | Exit fixtures and thread experiments | Guest loop and busy-stop tests | Exit protocol and joined workers |
+| D • Conformance | Toolchain, C reference and hardware runner | Failure matrix, reactor and stress | Independent transcripts and regression evidence |
+
+With two people, combine A with D and B with C. Agree first on a host error record, mapping length units, normalized exit format, owner graph and fixture revision. Use a single VM process per hardware test until parallel job isolation is proven.
+
+### Without hardware
+
+Progress on P00–P04, P06, preliminary P08, P09, P10 and simulated P11. Live acceptance stays pending.
+
+<!--docz:dependencies:end-->
+
+<!--docz:references:start-->
+## References
+
+[DESIGN-0001](../design/0001-kvm-ownership-and-execution.md) · [DESIGN-0002](../design/0002-repository-layout-and-package-boundaries.md) · [IMPL-0001](../impl/0001-phase-0-feasibility-experiments.md) · [INV-0005](../investigation/0005-classify-each-package-as-pure-blood-or-wrapped.md)
+
+<!--docz:references:end-->

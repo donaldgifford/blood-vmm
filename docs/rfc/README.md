@@ -35,5 +35,6 @@ docz create rfc "Your RFC Title"
 <!-- markdownlint-disable MD013 -->
 | ID | Title | Status | Date | Author | Link |
 | --- | --- | --- | --- | --- | --- |
+| RFC-0001 | Build reusable KVM components in Blood | Proposed | 2026-12-24 | Donald Gifford | [0001-build-reusable-kvm-components-in-blood.md](0001-build-reusable-kvm-components-in-blood.md) |
 <!-- markdownlint-restore -->
 <!-- END DOCZ AUTO-GENERATED -->

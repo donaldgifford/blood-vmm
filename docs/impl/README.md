@@ -34,5 +34,7 @@ docz create impl "Your Implementation Title"
 <!-- markdownlint-disable MD013 -->
 | ID | Title | Status | Date | Author | Link |
 | --- | --- | --- | --- | --- | --- |
+| IMPL-0001 | Phase 0 feasibility experiments | Draft | 2026-12-24 | Donald Gifford | [0001-phase-0-feasibility-experiments.md](0001-phase-0-feasibility-experiments.md) |
+| IMPL-0002 | Delivery roadmap | Draft | 2026-12-24 | Donald Gifford | [0002-delivery-roadmap.md](0002-delivery-roadmap.md) |
 <!-- markdownlint-restore -->
 <!-- END DOCZ AUTO-GENERATED -->
