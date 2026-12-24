@@ -65,6 +65,7 @@ Use one repository with a package for each rust-vmm component we need. Names are
 | kvm-bindings | `kvm_bindings` | Generated KVM types, requests and capability IDs |
 | kvm-ioctls | `kvm` | System, VM and vCPU operations, exits |
 | vm-memory | `vm_memory` | Guest ranges, regions and access rules |
+| vm-device | `vm_device` | Bus and device interface |
 | vm-allocator | `vm_allocator` | MMIO and IRQ reservations |
 | linux-loader | `linux_loader` | Kernel image and boot parameters |
 | vm-superio | `vm_superio` | Serial port |

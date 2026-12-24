@@ -65,7 +65,7 @@ All twelve experiments are open. [INV-0001](../investigation/0001-prepare-blood-
 - Booting Linux.
 - Asynchronous device integration.
 - Production isolation.
-- Packages beyond `vmm_sys`, `kvm_bindings`, `kvm`, `vm_memory` and the slot owner.
+- Package APIs. Operations move into `vmm_sys`, `kvm_bindings`, `kvm` and `vm_memory` as their gates pass, and Phase 1 validates the packages.
 
 <!--docz:out-of-scope:end-->
 <!--docz:scope:end-->
@@ -76,7 +76,9 @@ Phase 0 has three parts. Parts 0a and 0b lead to the first guest. Part 0c is ind
 
 These rules apply to every experiment:
 
-- Create `spikes/pNN/` with a README, exact commands, input fixtures, expected observations and one runner. Operations graduate into `pkg/` once their gate passes.
+- Each experiment is a spike: `spikes/pNN/` with a README, exact commands, input fixtures, expected observations and one runner. A spike calls the platform directly and uses no package structure, so a failure points at Blood and not at a package design.
+- Operations graduate into `pkg/` once their gate passes. Phase 1 of IMPL-0002 reruns P07 and normal P11 through the public packages.
+- Keep every spike after its package passes. Spikes are the smallest reproducers and are rerun on each compiler upgrade.
 - Use an isolated process with an external timeout for every real guest.
 - A simulated host can exercise errors. It cannot validate ABI lowering or kernel execution.
 - Try pure Blood with direct platform FFI first. On a mismatch, save the smallest reproducer and the compiler diagnostics, mark dependent work BLOCKED and continue independent work.
@@ -161,7 +163,7 @@ These rules apply to every experiment:
   - Try wrong-sized replies, duplicate replies and a stale token after another run. Simulate an interrupted syscall with old exit bytes.
   - Start with synthetic normalized events before P02, then bind fixtures to verified offsets.
 - [ ] **P07 • First real guest**
-  - Build an independent C reference and a Blood integration example on the public host, KVM and memory packages. Use one vCPU, no in-kernel interrupt controller and a zeroed 64 KiB region at guest physical zero. Follow the same host configuration in both runners.
+  - Build an independent C reference and a Blood spike that calls libc directly. Use one vCPU, no in-kernel interrupt controller and a zeroed 64 KiB region at guest physical zero. Follow the same host configuration in both runners.
   - Check architecture requirements, including the Intel TSS reservation where applicable. Reserve the required three pages outside RAM with the supported setup ioctl.
   - Run this sequence:
     1. Create the VM, configure required architecture state, register slot zero and create vCPU zero.
@@ -258,6 +260,14 @@ Each experiment is its own test. The gates below combine them into decisions.
 | Managed worker | Single-vCPU gate plus P08 and full P11 |
 | Asynchronous reactor | P10 and ownership tests |
 | Concurrent VirtIO | Managed worker, P09, P10 and later queue-specific tests |
+
+P07 runs twice, once here as a spike and once in Phase 1 through the packages. The pair of results says where a failure belongs.
+
+| Spike | Packages | Meaning | Action |
+| --- | --- | --- | --- |
+| Fails | Not run | Blood cannot do this yet | Update the capability in INV-0005, then decide a wrapper in an ADR |
+| Passes | Fails | The package design is wrong | Fix DESIGN-0001 or DESIGN-0002. No ADR |
+| Passes | Passes | Done | Mark the package Pure in INV-0005 |
 
 Results use four values.
 

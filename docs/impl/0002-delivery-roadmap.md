@@ -131,7 +131,8 @@ Start `vmm_sys` and `kvm_bindings` during Phase 0. Build `kvm` and `vm_memory` i
 
 - [ ] Test `vmm_sys` and `kvm_bindings` independently.
 - [ ] Test `kvm` and `vm_memory` independently.
-- [ ] Add the `machine` owner.
+- [ ] Add `vm_device` for the bus and device interface.
+- [ ] Add the `machine` owner with its x86_64 setup module.
 - [ ] Build the guest example through public packages only. Any wrapper in the link is covered by an accepted ADR.
 
 <!--docz:tasks:end-->
@@ -140,7 +141,8 @@ Start `vmm_sys` and `kvm_bindings` during Phase 0. Build `kvm` and `vm_memory` i
 #### Success Criteria
 
 - Each package passes its own tests in both build modes.
-- The public API guest example passes P07 and normal P11.
+- The public API guest example passes P07 and normal P11, matching the Phase 0 spike results.
+- The spikes remain in place as upgrade reproducers.
 
 <!--docz:criteria:end-->
 <!--docz:phase:end-->
@@ -186,7 +188,7 @@ Start with a fixed x86 boot protocol and one known kernel build. Agree on RAM ra
 - [ ] Pin the kernel image, initramfs, command line and checksums.
 - [ ] Freeze the memory map.
 - [ ] Build `linux_loader` with its own example.
-- [ ] Implement x86 machine setup.
+- [ ] Extend the x86_64 setup module in `machine` for CPU mode, CPUID, interrupts and timers.
 - [ ] Write a tiny init that prints a unique marker and powers off.
 
 <!--docz:tasks:end-->

@@ -31,4 +31,5 @@ The original planning files are preserved in `archive/ingest/`.
 
 ## License
 
-Apache-2.0
+Not yet chosen. The project will probably be multi-licensed, as Rust is,
+to align with Blood and its other dependencies.

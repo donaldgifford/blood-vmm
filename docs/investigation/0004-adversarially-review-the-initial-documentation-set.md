@@ -30,6 +30,7 @@ created: 2026-12-24
   - [Follow-up: RFC-0001 reframed](#follow-up-rfc-0001-reframed)
   - [Follow-up: tracker and restructure](#follow-up-tracker-and-restructure)
   - [Follow-up: remaining findings](#follow-up-remaining-findings)
+  - [Follow-up: author decisions](#follow-up-author-decisions)
 - [References](#references)
 <!-- markdownlint-restore -->
 <!--toc:end-->
@@ -289,6 +290,19 @@ Four items need the author:
 - **G1, G2:** the owner of backing memory, and the packages for `Bus`, the dispatcher, `StopHandle` and x86 setup.
 - **P4:** the missing LICENSE file, the broken `just` recipes that CONTRIBUTING recommends, and whether `docs/evidence/` should be published.
 - **E6:** a CI job for Docz validation.
+
+### Follow-up: author decisions
+
+The author decided the remaining design questions on 2026-12-24.
+
+| Finding | Decision |
+| --- | --- |
+| D3 | P07 runs twice. Phase 0 runs it as a spike that calls libc directly. Phase 1 reruns it through the packages. Spikes are kept as upgrade reproducers. IMPL-0001 has the table that reads the two results |
+| G1 | `vmm_sys` owns the mapping primitive, `vm_memory` the region and `machine` the lease. If P04 shows Blood cannot restrict the slot call, `kvm` holds the lease on the `vmm_sys` mapping |
+| G2 | A new `vm_device` package holds the bus. The exit dispatcher and `StopHandle` live in `machine`. x86_64 setup is a module inside `machine` |
+| P4 | `docs/evidence/` is published. The README no longer names a licence, because the project will probably be multi-licensed |
+
+Still open: the `just` recipes that CONTRIBUTING recommends, and a CI job for Docz validation.
 
 <!--docz:recommendation:end-->
 

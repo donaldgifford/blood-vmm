@@ -91,7 +91,9 @@ blood-vmm/
       x86_64/                generated types, requests, capability IDs
     kvm/                     system, VM, vCPU, exits, capability policy
     vm_memory/               guest ranges, regions, access rules
-    machine/                 slot leases, worker lifecycle, teardown
+    vm_device/               bus and device interface
+    machine/                 slot leases, worker lifecycle, exit dispatch, teardown
+      arch/x86_64/           register and CPU setup
     vm_allocator/            MMIO and IRQ reservations
     linux_loader/            kernel image and boot parameters
     vm_superio/              serial port and bus-facing registers
@@ -125,7 +127,8 @@ blood-vmm/
 | kvm_bindings | None | Data declarations only, generated output |
 | kvm | kvm_bindings, vmm_sys | Raw slot operations internal to the trusted composition boundary |
 | vm_memory | vmm_sys | No KVM or device dependency |
-| machine | kvm, vm_memory, vmm_sys | Retains backing memory and joins workers |
+| vm_device | None | Pure range and dispatch logic |
+| machine | kvm, vm_memory, vm_device, vmm_sys | Retains backing memory, joins workers and routes exits. Holds architecture setup as a module |
 | vm_allocator, vm_superio | None initially | Pure range and register logic |
 | linux_loader | vm_memory | Writes through bounded initialization access |
 | event_manager | vmm_sys | Owns poll registrations and wakeups |
@@ -136,7 +139,7 @@ blood-vmm/
 
 No lower-level package imports the composition library. A downstream application such as `blood-firecracker` consumes `blood-vmm` and lives outside this workspace.
 
-If a package cannot expose a slot call only to trusted consumers, keep that call and its lease owner together until the language supports a clean split. Never export an unchecked safe-looking operation to preserve a directory boundary.
+By default `machine` holds the slot lease. If Blood cannot restrict the slot call to trusted consumers, `kvm` holds the lease on the `vmm_sys` mapping instead, which keeps the call and its lease owner together until the language supports a clean split. Never export an unchecked safe-looking operation to preserve a directory boundary.
 
 ### Wrappers
 
@@ -187,7 +190,7 @@ No existing interface changes. This design constrains which package may import w
 | ABI | Changes to tools, bindings, compiler, FFI declarations or wrappers | Regeneration diff, C comparison and intentional mismatch test |
 | KVM | Trusted changes on an isolated Linux runner | API and version probe, guest transcript, busy stop, resource ledger |
 | Stress | Scheduled and before release | Repeated start and stop, fault injection, concurrent queue checks when enabled |
-| Upgrade | Candidate compiler or UAPI revision | Old and new comparison of all applicable lanes, generated diff, and a recheck of every wrapper's removal test |
+| Upgrade | Candidate compiler or UAPI revision | Old and new comparison of all applicable lanes, generated diff, a rerun of every spike and a recheck of every wrapper's removal test |
 
 External contributions can run the ordinary lane. Run reviewed revisions on a disposable KVM worker with access to the device and no deployment credentials. Print skipped hardware tests explicitly. A required hardware job fails on a missing device. Preserve machine-readable summaries and bounded logs. Avoid guest RAM dumps by default.
 
@@ -206,7 +209,7 @@ Each unsafe operation needs an owner, valid address range, alignment, concurrenc
 
 1. P00 settles the workspace manifest and discovery conventions.
 2. Land the first verified operations in `vmm_sys` and declarations in `kvm_bindings`.
-3. Build `kvm` and `vm_memory` against them. Keep experimental harnesses in `spikes/`.
+3. Build `kvm` and `vm_memory` against them. Keep the spikes in `spikes/` after their packages pass. They are the upgrade reproducers.
 4. Use P07 and normal P11 to validate the assembled packages before advertising single-vCPU support.
 5. Add each later package with its first consumer, in the order [IMPL-0002](../impl/0002-delivery-roadmap.md) gives.
 
@@ -219,7 +222,6 @@ Record the pinned compiler, host boundary and memory model as separate ADRs when
 
 - Does the Blood build reject an undeclared import? The INV-0001 trial suggests it may not. If not, what enforces the dependency table?
 - Can package visibility restrict the slot call to trusted consumers?
-- Which packages hold `Bus`, the exit dispatcher, `StopHandle` and x86 machine setup? None of them appears in the table above.
 - What language is the binding generator written in, given that it must evaluate C macros?
 - Which C compiler builds the oracle? Both measurements so far used GCC. IMPL-0001 asked for Clang.
 - Is `native/` inside the package the right home for a wrapper, and how is a Rust wrapper built from a Blood workspace?

@@ -54,7 +54,8 @@ How to use it:
 - When an experiment in [IMPL-0001](../impl/0001-phase-0-feasibility-experiments.md) records a result, update the capability it answers.
 - When a capability becomes Wrapper, write the ADR and link it in the row.
 - A package's status follows from its capabilities. Once every one is answered, the package can get its design and implementation plan.
-- Recheck every Wrapper and Blocked row on each compiler upgrade.
+- Recheck every Wrapper and Blocked row on each compiler upgrade by rerunning the spikes.
+- The same rule applies to design choices as to code: take the pure Blood approach first and name the fallback. DESIGN-0001's memory ownership is the first example.
 
 <!--docz:context:end-->
 
@@ -116,6 +117,7 @@ Nothing has been tested as an experiment yet, so every status is Unknown. Three 
 | `kvm_bindings` | kvm-bindings | C03 | P02 | Unknown | |
 | `kvm` | kvm-ioctls | C02, C03, C05, C06 | P05, P06, P07 | Unknown | |
 | `vm_memory` | vm-memory | C04, C05. C09 for concurrent access | P03, P04, P09 | Unknown | |
+| `vm_device` | vm-device | None | Its own tests | Unknown | |
 | `machine` | none | C05, C07, C08 | P08, P11 | Unknown | |
 | `vm_allocator` | vm-allocator | None | Its own tests | Unknown | |
 | `vm_superio` | vm-superio | None | Its own tests | Unknown | |
@@ -130,7 +132,7 @@ All packages depend on C01. It is left out of the column to keep the rows readab
 
 ### Reading the tables
 
-- `vm_allocator`, `vm_superio` and `linux_loader` need nothing from the host boundary. They are the likeliest pure Blood packages and need no Phase 0 result to start.
+- `vm_device`, `vm_allocator`, `vm_superio` and `linux_loader` need nothing from the host boundary. They are the likeliest pure Blood packages and need no Phase 0 result to start.
 - C02 gates the most. `vmm_sys` and `kvm` both depend on it, and everything else depends on them.
 - C09 does not block the first guest. It blocks concurrent device access, so `virtio_queue` and `virtio_device` wait on it.
 - C08 affects only `machine`. A synchronous guest under an external watchdog works without it.
@@ -150,7 +152,7 @@ The tracker is in place and every row is Unknown. This document concludes when e
 ## Recommendation
 
 1. Run P00 and P01 first. P01 answers C02, which gates `vmm_sys`, `kvm` and everything above them.
-2. Start `vm_allocator` and `vm_superio` whenever convenient. They are independent of every open capability.
+2. Start `vm_device`, `vm_allocator` and `vm_superio` whenever convenient. They are independent of every open capability.
 3. Treat C09 as the first likely ADR. If P09 finds no public API with the required ordering, the choice is a wrapper or an upstream change.
 4. Group the design and implementation work by status once rows settle. Pure packages can share one plan. A package with a wrapper gets its ADR first.
 

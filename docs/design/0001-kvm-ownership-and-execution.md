@@ -38,7 +38,7 @@ created: 2026-12-24
 <!--docz:overview:start-->
 ## Overview
 
-This design covers who owns each KVM resource and how a vCPU runs, exits, stops and is torn down. It spans the `vmm_sys`, `kvm`, `vm_memory` and `machine` packages from [DESIGN-0002](../design/0002-repository-layout-and-package-boundaries.md).
+This design covers who owns each KVM resource and how a vCPU runs, exits, stops and is torn down. It spans the `vmm_sys`, `kvm`, `vm_memory`, `vm_device` and `machine` packages from [DESIGN-0002](../design/0002-repository-layout-and-package-boundaries.md).
 
 The `blood-vmm` library composes the machine and its providers. Applications supply policy. Low-level examples can use the packages directly. `vmm_sys` owns raw host calls. `kvm` selects requests, checks capabilities, validates results and translates exits. `vm_memory` owns guest RAM and checked address translation. A device receives a bounded operation. Only `kvm` interprets a run page.
 
@@ -115,7 +115,13 @@ Keep the declarations private and expose typed Blood operations. Zero reserved b
 
 Guest physical addresses and host addresses are different types. Use half-open regions. For a requested guest range check `gpa >= base`, calculate `delta = gpa - base`, require `delta < length` and `size <= length - delta` before adding a host address. Reject zero-length registrations and accesses, wrapping endpoints, duplicate slots and overlaps. Require host-page alignment for initial RAM and reject cross-region transfers until a segmented API exists.
 
-The proposed split is that `vmm_sys` provides the owned mapping primitive, a `vm_memory` region holds one mapping and adds guest addressing, and the machine holds the lease that ties a region to a slot. See the open questions.
+Three packages share the work:
+
+- `vmm_sys` owns the raw mapping primitive. `kvm` needs it for the run page and cannot depend on `vm_memory`.
+- A `vm_memory` region holds one mapping and adds guest addressing.
+- `machine` holds the lease that ties a region to a slot.
+
+This is the pure Blood default. It relies on Blood restricting the slot call to trusted callers. If P04 shows it cannot, `kvm` holds the lease on the `vmm_sys` mapping directly, so the slot call and its lease owner share a package without a new dependency.
 
 1. Allocate anonymous writable RAM and initialize the payload before running.
 2. Reserve a slot and retain the backing region. Publish the slot only after the kernel accepts it.
@@ -190,6 +196,16 @@ Nothing exists yet, so every interface here is new. Names describe behavior. The
 | StopHandle | request_stop | Can notify the worker without exposing its descriptor or mutable run page |
 | Bus | register_range, dispatch | Reject overlap, overflow and unsupported widths before invoking a device |
 
+| Contract | Package |
+| --- | --- |
+| Kvm, Vm, Vcpu | `kvm` |
+| Region | `vm_memory` |
+| Bus and the device interface | `vm_device` |
+| Machine, StopHandle, the exit dispatcher | `machine` |
+| x86_64 register and CPU setup | A module inside `machine`, so another architecture or host can be added beside it |
+
+`kvm` produces typed exits and exposes a narrow handle for the immediate-exit flag. `machine` runs the vCPU loop, routes exits to the bus and owns the worker a stop request targets.
+
 Use linear resources where the compiler can enforce consumption. Test early returns and partial creation. Where the type system cannot encode a relationship, keep constructors private and enforce state transitions in the owner. Never permit copying an owning descriptor through a public integer conversion.
 
 <!--docz:api-changes:end-->
@@ -242,11 +258,9 @@ There is nothing to migrate. Capabilities arrive in this order, each behind its 
 <!--docz:open-questions:start-->
 ## Open Questions
 
-- Who owns backing memory? This design proposes `vmm_sys` for the mapping primitive, `vm_memory` for the region and the machine for the lease. DESIGN-0002 allows moving the lease into `kvm`, which cannot depend on `vm_memory`.
-- Can Blood enforce a slot lease across package boundaries, or must the lease and the slot call share a package?
+- Can Blood enforce a slot lease across package boundaries? P04 decides between the default and the fallback in "Memory ownership".
 - Can Blood keep a worker on one native thread while it blocks in `KVM_RUN`?
 - Which stop path is primary? The KVM API documents two. A handler can set `immediate_exit`. Or a signal can stay blocked in the thread and be unblocked only during `KVM_RUN` with `KVM_SET_SIGNAL_MASK`, which returns `EINTR` without delivering the signal. The second runs no Blood code in a handler. The kernel documentation notes it scales worse, which matters little for one vCPU. P08 should try both.
-- Which package holds `Bus`, the exit dispatcher and `StopHandle`?
 - Which host operations need a wrapper? INV-0005 tracks the answer per capability.
 
 <!--docz:open-questions:end-->
