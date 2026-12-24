@@ -23,6 +23,7 @@ this project adheres to [Semantic Versioning](https://semver.org/).
 - Close the review findings that need no decision
 - Record the spike, ownership and package home decisions
 - Record P02, P03 and P04 results and update the tracker
+- *(design)* Move slot RAM ownership into the kvm VM owner
 
 ### Miscellaneous Tasks
 
