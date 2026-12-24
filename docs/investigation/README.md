@@ -15,5 +15,8 @@ Design docs, plans, and implementation docs can reference investigations by ID
 <!-- markdownlint-disable MD013 -->
 | ID | Title | Status | Date | Author | Link |
 | --- | --- | --- | --- | --- | --- |
+| INV-0001 | Prepare blood-vmm for Phase 0 | Open | 2026-12-24 | Donald Gifford | [0001-prepare-blood-vmm-for-phase-0.md](0001-prepare-blood-vmm-for-phase-0.md) |
+| INV-0002 | Evaluate Blood and rust-vmm precedents | Open | 2026-12-24 | Donald Gifford | [0002-evaluate-blood-and-rust-vmm-precedents.md](0002-evaluate-blood-and-rust-vmm-precedents.md) |
+| INV-0003 | Measure the Linux x86_64 KVM ABI | Open | 2026-12-24 | Donald Gifford | [0003-measure-the-linux-x8664-kvm-abi.md](0003-measure-the-linux-x8664-kvm-abi.md) |
 <!-- markdownlint-restore -->
 <!-- END DOCZ AUTO-GENERATED -->
