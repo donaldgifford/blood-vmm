@@ -92,7 +92,7 @@ blood-vmm/
     kvm/                     system, VM, vCPU, exits, capability policy
     vm_memory/               guest ranges, regions, access rules
     vm_device/               bus and device interface
-    machine/                 slot leases, worker lifecycle, exit dispatch, teardown
+    machine/                 region plan, worker lifecycle, exit dispatch, teardown
       arch/x86_64/           register and CPU setup
     vm_allocator/            MMIO and IRQ reservations
     linux_loader/            kernel image and boot parameters
@@ -140,7 +140,7 @@ blood-vmm/
 
 No lower-level package imports the composition library. A downstream application such as `blood-firecracker` consumes `blood-vmm` and lives outside this workspace.
 
-By default `machine` holds the slot lease. If Blood cannot restrict the slot call to trusted consumers, `kvm` holds the lease on the `vmm_sys` mapping instead, which keeps the call and its lease owner together until the language supports a clean split. Never export an unchecked safe-looking operation to preserve a directory boundary.
+The `kvm` VM owner holds the `vmm_sys` mapping behind each slot, so the slot call and the owner of its RAM share a package. [P04](../evidence/p04.md) showed a lease held outside that package could be released through the wrong VM. DESIGN-0001 has the detail. Never export an unchecked safe-looking operation to preserve a directory boundary.
 
 ### Wrappers
 

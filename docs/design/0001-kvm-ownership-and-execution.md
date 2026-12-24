@@ -93,7 +93,7 @@ flowchart TD
 
 [RFC-0001](../rfc/0001-build-reusable-kvm-components-in-blood.md) sets the scope. [INV-0002](../investigation/0002-evaluate-blood-and-rust-vmm-precedents.md) read the rust-vmm implementation and found two points this design answers directly:
 
-- rust-vmm marks memory registration unsafe and leaves the backing lifetime to the caller. Here a lease held by the machine enforces it.
+- rust-vmm marks memory registration unsafe and leaves the backing lifetime to the caller. Here the VM owner in `kvm` takes the mapping and holds it for as long as the slot is registered.
 - rust-vmm returns an exit that borrows the run mapping. Here small payloads are copied into owned events and reply destinations stay private.
 
 Three facts from the [Linux KVM API](https://docs.kernel.org/virt/kvm/api.html) shape the protocol. Port I/O and MMIO complete only when `KVM_RUN` is entered again. `immediate_exit` is sampled at entry and cannot wake a running guest. The run mapping length comes from `KVM_GET_VCPU_MMAP_SIZE`, not from the size of the C structure.
@@ -111,6 +111,8 @@ Give each request a descriptor class, argument kind and success rule. P01 verifi
 
 Keep the declarations private and expose typed Blood operations. Zero reserved bytes. Capture errno before any logging or cleanup. Distinguish API values, returned descriptors including zero, and zero-only success. Check mappings against `MAP_FAILED`. Set close-on-exec during acquisition where available and verify inherited-descriptor behavior. Never retry all syscalls blindly. A retry of `close` can close a reused descriptor on Linux.
 
+Owners do not call the `extern service` directly, because Blood cannot replace one with a fake. They call an ordinary host service. Its real layer forwards to the private declarations and its fake layer keeps a ledger. Other packages have to name that service in `needs`, so it is public. Each of its operations therefore takes a key with a private field, which only the owning package can build. [P04](../evidence/p04.md) showed that a caller in another package cannot forge the key or call an operation without it.
+
 ### Memory ownership
 
 Guest physical addresses and host addresses are different types. Use half-open regions. For a requested guest range check `gpa >= base`, calculate `delta = gpa - base`, require `delta < length` and `size <= length - delta` before adding a host address. Reject zero-length registrations and accesses, wrapping endpoints, duplicate slots and overlaps. Require host-page alignment for initial RAM and reject cross-region transfers until a segmented API exists.
@@ -118,15 +120,18 @@ Guest physical addresses and host addresses are different types. Use half-open r
 Three packages share the work:
 
 - `vmm_sys` owns the raw mapping primitive. `kvm` needs it for the run page and cannot depend on `vm_memory`.
-- A `vm_memory` region holds one mapping and adds guest addressing.
-- `machine` holds the lease that ties a region to a slot.
+- The `kvm` VM owner takes a `vmm_sys` mapping when it installs a slot and holds it until the slot is removed or the VM is closed. Callers name a slot. There is no separate lease value.
+- `vm_memory` adds guest addressing and checked access over RAM the VM holds.
+- `machine` decides which regions exist and when. It holds no lease.
 
-This is the pure Blood default. It relies on Blood restricting the slot call to trusted callers. If P04 shows it cannot, `kvm` holds the lease on the `vmm_sys` mapping directly, so the slot call and its lease owner share a package without a new dependency.
+The first plan gave `machine` a lease that tied a region to a slot. [P04](../evidence/p04.md) tried that shape with a lease held apart from its VM. The lease could be handed to the wrong VM, which leaked its RAM, and nothing tied the lease's lifetime to the VM's. Blood's privacy works per package, not per set of trusted packages, so `kvm` cannot open the slot call to `machine` alone. The slot call and the owner of the RAM behind it therefore share a package. This is still pure Blood and adds no dependency.
+
+P04 ran two packages against a fake host with made-up addresses. It did not build `vmm_sys`, `kvm` and `vm_memory`. P11 repeats the lifecycle on real KVM.
 
 1. Allocate anonymous writable RAM and initialize the payload before running.
-2. Reserve a slot and retain the backing region. Publish the slot only after the kernel accepts it.
+2. Reserve a slot and move the mapping into the VM owner. Publish the slot only after the kernel accepts it. If the kernel refuses, release the mapping.
 3. While registered, prevent resize, release and unrestricted writable slices. Keep initial device access synchronous with the stopped vCPU.
-4. Stop and join all users before removing slots. A zero-sized region removes the slot. If removal fails, retain memory until all VM references are demonstrably gone. If ownership is uncertain, terminate the isolated worker process.
+4. Stop and join all users before removing slots. A zero-sized region removes the slot. If removal fails, the VM owner keeps the mapping and the slot stays taken. Close the VM descriptor first, then release what it still holds. If ownership is uncertain, terminate the isolated worker process.
 
 ### Run mapping
 
@@ -189,9 +194,9 @@ Nothing exists yet, so every interface here is new. Names describe behavior. The
 | Owner | Operations | Invariant |
 | --- | --- | --- |
 | Kvm | open, api_version, check_extension, run_mapping_size, create_vm | Require API 12. Preserve integer capability values, including zero |
-| Vm | create_vcpu, install_slot, remove_slot | Same address space as creator. One authoritative slot table |
-| Region | allocate, initialize, copy_in, copy_out, release | Stable base and length until all registrations and accesses end |
-| Machine | attach_region, start, request_stop, join, close | Sole coordinator of VM, memory leases and worker handles |
+| Vm | create_vcpu, install_slot, remove_slot, close | Same address space as creator. One authoritative slot table. Holds the mapping behind every slot |
+| Region | initialize, copy_in, copy_out | Guest addressing over RAM a VM holds. Stable base and length while the slot exists |
+| Machine | attach_region, start, request_stop, join, close | Sole coordinator of VM, regions and worker handles |
 | Vcpu | configure, run_once, respond, finish_pending | Exactly one execution owner. One outstanding exit at most |
 | StopHandle | request_stop | Can notify the worker without exposing its descriptor or mutable run page |
 | Bus | register_range, dispatch | Reject overlap, overflow and unsupported widths before invoking a device |
@@ -206,7 +211,7 @@ Nothing exists yet, so every interface here is new. Names describe behavior. The
 
 `kvm` produces typed exits and exposes a narrow handle for the immediate-exit flag. `machine` runs the vCPU loop, routes exits to the bus and owns the worker a stop request targets.
 
-Use linear resources where the compiler can enforce consumption. Test early returns and partial creation. Where the type system cannot encode a relationship, keep constructors private and enforce state transitions in the owner. Never permit copying an owning descriptor through a public integer conversion.
+Use linear resources where the compiler can enforce consumption. Test early returns and partial creation. Where the type system cannot encode a relationship, keep constructors private and enforce state transitions in the owner. Never permit copying an owning descriptor through a public integer conversion. In Blood 0.0.21 a `priv` field can be read from another package, though not written or used to build the struct. A caller can learn a descriptor number, so no public operation may accept one.
 
 <!--docz:api-changes:end-->
 
@@ -258,7 +263,7 @@ There is nothing to migrate. Capabilities arrive in this order, each behind its 
 <!--docz:open-questions:start-->
 ## Open Questions
 
-- Can Blood enforce a slot lease across package boundaries? P04 decides between the default and the fallback in "Memory ownership".
+- How does `vm_memory` reach the bytes of a mapping the `kvm` VM owner holds? `kvm` cannot depend on `vm_memory`. One option is that the VM lends a view of the mapping and `vm_memory` wraps the view. P04 did not test this.
 - Can Blood keep a worker on one native thread while it blocks in `KVM_RUN`?
 - Which stop path is primary? The KVM API documents two. A handler can set `immediate_exit`. Or a signal can stay blocked in the thread and be unblocked only during `KVM_RUN` with `KVM_SET_SIGNAL_MASK`, which returns `EINTR` without delivering the signal. The second runs no Blood code in a handler. The kernel documentation notes it scales worse, which matters little for one vCPU. P08 should try both.
 - Which host operations need a wrapper? INV-0005 tracks the answer per capability.

@@ -123,7 +123,7 @@ Five capabilities are settled and none needed a wrapper. C01 and C05 each carry 
 | `vm_superio` | vm-superio | None | Its own tests | Unknown | |
 | `linux_loader` | linux-loader | None beyond `vm_memory` | Its own tests | Unknown | |
 | `event_manager` | event-manager | C05, C10 | P10 | Unknown | |
-| `virtio_bindings` | virtio-bindings | C03 | P02 method, applied later | Unknown | |
+| `virtio_bindings` | virtio-bindings | C03 | P02 method, applied later | Pure | |
 | `virtio_queue` | virtio-queue | C09 | P09 | Unknown | |
 | `virtio_device` | vm-virtio | C09, C10 | P09, P10 | Unknown | |
 | `blood_vmm` | none | Inherits from the packages it composes | Phase 5 | Unknown | |
@@ -134,7 +134,7 @@ All packages depend on C01. It is left out of the column to keep the rows readab
 
 - `vm_device`, `vm_allocator`, `vm_superio` and `linux_loader` need nothing from the host boundary. They are the likeliest pure Blood packages and need no Phase 0 result to start.
 - A package is marked Pure once every capability it lists is Pure. That is a statement about Blood, made before the package exists. Its own tests still have to pass.
-- `vmm_sys` and `kvm_bindings` have everything they need. `kvm` waits on C06. `vm_memory` waits on C09 only for concurrent access.
+- `vmm_sys`, `kvm_bindings` and `virtio_bindings` have everything they need. `kvm` waits on C06. `vm_memory` waits on C09 only for concurrent access.
 - P05 already opens `/dev/kvm`, reads capabilities and creates a VM from pure Blood.
 - C09 does not block the first guest. It blocks concurrent device access, so `virtio_queue` and `virtio_device` wait on it.
 - C08 affects only `machine`. A synchronous guest under an external watchdog works without it.
@@ -144,7 +144,7 @@ All packages depend on C01. It is left out of the column to keep the rows readab
 <!--docz:conclusion:start-->
 ## Conclusion
 
-**Answer:** Inconclusive so far. Two of fourteen packages are classified, both Pure.
+**Answer:** Inconclusive so far. Three of fourteen packages are classified, all Pure.
 
 Five of ten capabilities are Pure and none has needed a wrapper. This document concludes when each package in scope is Pure, Wrapper or Blocked with evidence, which is the success condition RFC-0001 sets.
 
@@ -154,7 +154,7 @@ Five of ten capabilities are Pure and none has needed a wrapper. This document c
 ## Recommendation
 
 1. Run P06 and P07 next. They answer C06, the last thing `kvm` waits on, and P07 is the first real guest.
-2. Revisit the memory ownership default in DESIGN-0001 before building `kvm` and `vm_memory`. In P04 a region lease held apart from its VM could be released through the wrong VM, so the spike merged them. The design's fallback, where `kvm` holds the lease, matches that result.
+2. Settle how `vm_memory` reaches RAM the `kvm` VM owner holds before building either. DESIGN-0001 now has `kvm` hold the mapping behind each slot, because in P04 a lease held apart from its VM could be released through the wrong VM. The access path is its open question.
 3. Start `vm_device`, `vm_allocator` and `vm_superio` whenever convenient. They are independent of every open capability.
 4. Treat C09 as the first likely ADR. If P09 finds no public API with the required ordering, the choice is a wrapper or an upstream change.
 5. Group the design and implementation work by status once rows settle. Pure packages can share one plan. A package with a wrapper gets its ADR first.
