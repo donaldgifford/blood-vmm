@@ -1,0 +1,8 @@
+
+test "refused: closing twice" {
+    provide { owner.Host.Fake } {
+        let k = owner.Kvm.open()?
+        k.close()
+        k.close()
+    }
+}

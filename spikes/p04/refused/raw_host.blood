@@ -1,0 +1,8 @@
+
+test "refused: calling the host with a forged key" {
+    provide { owner.Host.Fake } {
+        let k = owner.Kvm.open()?
+        let _ = owner.Host.close(owner.Key { sealed: 0 }, 0)
+        k.close()
+    }
+}

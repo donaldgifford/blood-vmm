@@ -1,0 +1,8 @@
+
+test "refused: redirecting an owner to another descriptor" {
+    provide { owner.Host.Fake } {
+        let k = owner.Kvm.open()?
+        k.fd = 7
+        k.close()
+    }
+}

@@ -1,0 +1,8 @@
+
+test "refused: calling the host with no key" {
+    provide { owner.Host.Fake } {
+        let k = owner.Kvm.open()?
+        let _ = owner.Host.close(0)
+        k.close()
+    }
+}

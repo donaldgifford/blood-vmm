@@ -1,0 +1,9 @@
+
+test "refused: cloning an owner" {
+    provide { owner.Host.Fake } {
+        let a = owner.Kvm.open()?
+        let b = a.clone()
+        a.close()
+        b.close()
+    }
+}

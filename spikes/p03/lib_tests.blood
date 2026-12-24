@@ -1,0 +1,153 @@
+namespace p03
+
+fn errno_of_anonymous(len: u64) -> i32 needs { Sys } {
+    try {
+        let m = Mapping.anonymous(len)?
+        m.release()?
+        0
+    } catch { std.os.Errno { code } => code }
+}
+
+fn errno_of_shared(fd: i32, len: u64, offset: i64) -> i32 needs { Sys } {
+    try {
+        let m = Mapping.shared(fd, len, offset)?
+        m.release()?
+        0
+    } catch { std.os.Errno { code } => code }
+}
+
+struct Holder { tag: u64, inner: Mapping }
+
+fn wrap(move m: Mapping) -> Holder { Holder { tag: 1, inner: move m } }
+
+fn unwrap(move h: Holder) -> Mapping {
+    let Holder { inner, .. } = move h
+    inner
+}
+
+/// One map, touch, unmap cycle. True when the bytes read back and the range
+/// is gone afterwards.
+fn cycle(i: u64) -> bool needs { Sys, std.Unsafe } fails { std.os.Errno } {
+    let m = Mapping.anonymous(3 * PAGE)?
+    let base = m.base()
+    let value = i.to_u8()
+    let touched = try {
+        m.write(0, value)?
+        m.write(3 * PAGE - 1, value)?
+        m.read(0)? == value && m.read(3 * PAGE - 1)? == value
+    } catch { OutOfRange { .. } => false }
+    m.release()?
+    touched && !is_mapped(base, 3 * PAGE)
+}
+
+test "anonymous RAM: first and last bytes" {
+    provide { Sys, std.Unsafe } {
+        let m = Mapping.anonymous(16 * PAGE)?
+        defer Mapping.release_quiet(move m)
+        assert m.len() == 16 * PAGE
+        assert m.base() % PAGE == 0
+        assert m.read(0)? == 0
+        assert m.read(16 * PAGE - 1)? == 0
+        m.write(0, 0xA5)?
+        m.write(16 * PAGE - 1, 0x5A)?
+        assert m.read(0)? == 0xA5
+        assert m.read(16 * PAGE - 1)? == 0x5A
+    }
+}
+
+test "access outside the mapping is refused before touching memory" {
+    provide { Sys, std.Unsafe } {
+        let m = Mapping.anonymous(PAGE)?
+        defer Mapping.release_quiet(move m)
+        let refused = try { m.write(PAGE, 1)?; false } catch { OutOfRange { .. } => true }
+        assert refused
+        let refused_read = try { m.read(PAGE + 7)?; false } catch { OutOfRange { .. } => true }
+        assert refused_read
+    }
+}
+
+test "the address survives moves and allocator pressure" {
+    provide { Sys, std.Unsafe } {
+        let m = Mapping.anonymous(4 * PAGE)?
+        let base = m.base()
+        let wrote = try { m.write(123, 0x7E)?; true } catch { OutOfRange { .. } => false }
+
+        // Through a struct, a function boundary and an Option.
+        let held = wrap(move m)
+        let slot: Option<Holder> = Option.Some(move held)
+
+        let junk: Vec<Vec<u8>> = Vec.new()
+        for i in 0..2000 {
+            let v: Vec<u8> = Vec.new()
+            for j in 0..64 { v.push((i + j).to_u8()) }
+            junk.push(move v)
+        }
+
+        let .Some(back) = move slot else { assert false; return }
+        let inner = unwrap(move back)
+        defer Mapping.release_quiet(move inner)
+        assert wrote
+        assert junk.len() == 2000
+        assert inner.base() == base
+        assert inner.read(123)? == 0x7E
+    }
+}
+
+test "a shared file mapping is coherent across two views" {
+    provide { Sys, std.Unsafe } {
+        let fd = Sys.memfd_create(c"p03", 0)?
+        let _ = Sys.ftruncate(fd, (2 * PAGE).to_i64())?
+        let a = Mapping.shared(fd, 2 * PAGE, 0)?
+        defer Mapping.release_quiet(move a)
+        let b = Mapping.shared(fd, 2 * PAGE, 0)?
+        defer Mapping.release_quiet(move b)
+        assert a.base() != b.base()
+        a.write(5, 0xC3)?
+        a.write(2 * PAGE - 1, 0x3C)?
+        assert b.read(5)? == 0xC3
+        assert b.read(2 * PAGE - 1)? == 0x3C
+        b.write(PAGE, 0x99)?
+        assert a.read(PAGE)? == 0x99
+        let _ = Sys.close(fd)?
+    }
+}
+
+test "bad requests are rejected with the right errno" {
+    provide { Sys } {
+        assert errno_of_anonymous(0) == EINVAL
+        assert errno_of_anonymous(0x7FFFFFFFFFFFF000) == ENOMEM
+        assert errno_of_shared(-1, PAGE, 0) == EBADF
+        let fd = Sys.memfd_create(c"p03-offset", 0)?
+        let _ = Sys.ftruncate(fd, (2 * PAGE).to_i64())?
+        assert errno_of_shared(fd, PAGE, 1) == EINVAL
+        let _ = Sys.close(fd)?
+    }
+}
+
+test "failure is MAP_FAILED, not null" {
+    provide { Sys } {
+        let raw = Sys.mmap_raw(0, PAGE, PROT_READ, MAP_SHARED, -1, 0)
+        assert raw == MAP_FAILED
+        assert raw != 0
+    }
+}
+
+test "release unmaps exactly the mapped range" {
+    provide { Sys, std.Unsafe } {
+        let m = Mapping.anonymous(2 * PAGE)?
+        let base = m.base()
+        assert is_mapped(base, 2 * PAGE)
+        m.release()?
+        assert !is_mapped(base, 2 * PAGE)
+    }
+}
+
+test "1,000 map and unmap cycles leave nothing mapped" {
+    provide { Sys, std.Unsafe } {
+        let good: u64 = 0
+        for i in 0..1000 {
+            if cycle(i)? { good = good + 1 }
+        }
+        assert good == 1000
+    }
+}
