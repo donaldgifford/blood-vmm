@@ -28,14 +28,20 @@ created: 2026-12-24
 <!--docz:summary:start-->
 ## Summary
 
-Build independently usable Linux x86_64 packages in Blood. Validate them with small integration examples, then compose them into the `blood-vmm` library. A future application such as `blood-firecracker` can choose startup policy, configuration and a management interface.
+blood-vmm is a Blood implementation of [rust-vmm](https://github.com/rust-vmm): the low-level packages a virtual machine monitor is built from, and the `blood-vmm` library that composes them. We start on Linux x86_64 with host operations, KVM bindings, typed KVM calls and guest memory.
+
+Everything lives in this repository for now. Packages may move to their own repositories once they are stable.
+
+Part of the work is exploration. We do not yet know which packages can be pure Blood with direct FFI and which will need a Rust or C wrapper. This RFC does not decide that. Each wrapper is recorded in an ADR when the need is found, and tracked against the upstream Blood standard library until it can be removed.
 
 <!--docz:summary:end-->
 
 <!--docz:problem:start-->
 ## Problem Statement
 
-We want to control how a small VM starts, runs and stops, with the option to use it for short-lived agent workloads. Today we can use an existing VMM for that operational need. What we cannot yet answer is whether Blood can express the Linux interfaces and ownership rules reliably enough to build our own reusable components.
+We want to control how a small VM starts, runs and stops, with the option to use it for short-lived agent workloads. rust-vmm provides those building blocks for Rust. Nothing equivalent exists for Blood.
+
+What we cannot yet answer is how much of that stack Blood can express today. Blood is early pre-alpha. Its FFI, memory model and concurrency primitives have not been exercised against kernel interfaces such as KVM. Some operations will work through direct FFI. Others may need a wrapper until the language or its standard library catches up.
 
 The expensive mistake would be to build a loader, device model and management service before discovering that an optimized build mishandles kernel-written memory or that a busy vCPU cannot be stopped reliably. Phase 0 puts those questions first.
 
@@ -44,17 +50,39 @@ The expensive mistake would be to build a loader, device model and management se
 - A systems developer can create a VM without maintaining local copies of kernel constants.
 - A device author can work against checked guest addresses and simulated exits on a workstation without KVM.
 - A future runtime integrator can launch a small guest and observe a deterministic shutdown contract. Scheduling, credentials and orchestration remain outside this library.
+- Blood itself gains a concrete list of what a systems workload needs from its standard library.
 
 <!--docz:problem:end-->
 
 <!--docz:proposal:start-->
 ## Proposed Solution
 
-Use one repository with separate low-level Linux support, generated KVM definitions, typed KVM operations and guest memory management. Build a small example as their first consumer. Keep Linux headers authoritative and study rust-vmm for the boundaries and tests. Write all packages, generated bindings, examples and runtime logic in Blood. Use public Blood APIs and direct FFI to platform libraries such as libc. Exclude project-maintained foreign implementations, including small shims, and dependencies on other virtualization stacks.
+Use one repository with a package for each rust-vmm component we need. Names are provisional. [DESIGN-0002](../design/0002-repository-layout-and-package-boundaries.md) owns the layout.
 
-Use C only for development-time verification against Linux headers and independent reference behavior. Consumers build from checked-in Blood declarations. Keep probes out of the package build and link graph.
+| rust-vmm | Blood package | Role |
+| --- | --- | --- |
+| vmm-sys-util | `vmm_sys` | Descriptors, mappings, errno and host calls |
+| kvm-bindings | `kvm_bindings` | Generated KVM types, requests and capability IDs |
+| kvm-ioctls | `kvm` | System, VM and vCPU operations, exits |
+| vm-memory | `vm_memory` | Guest ranges, regions and access rules |
+| vm-allocator | `vm_allocator` | MMIO and IRQ reservations |
+| linux-loader | `linux_loader` | Kernel image and boot parameters |
+| vm-superio | `vm_superio` | Serial port |
+| event-manager | `event_manager` | Reactor and notifications |
+| vm-virtio | `virtio_bindings`, `virtio_queue`, `virtio_device` | VirtIO constants, queues and transport |
 
-If an operation fails, isolate the smallest reproducer on the pinned compiler. Check supported Blood alternatives first. A confirmed language or standard-library gap blocks only dependent work. Evaluate an upstream change at that point and rerun the affected tests before enabling the operation.
+The `blood-vmm` library composes these. A downstream application such as `blood-firecracker` would consume the library and is out of scope.
+
+Keep Linux headers authoritative and study rust-vmm for boundaries and tests. Build a small example as the first consumer of each public API.
+
+Try pure Blood with direct FFI to platform libraries first for every operation. When an experiment shows Blood cannot yet express one, write an ADR that records:
+
+- the operation and the evidence, with the smallest reproducer on the pinned compiler
+- the wrapper chosen, Rust or C, and why
+- the upstream Blood change that would remove it
+- the test that proves the wrapper can be deleted
+
+The set of ADRs is the running answer to what is pure Blood and what is not. Review it on every compiler upgrade.
 
 The initial guest runs one vCPU, uses anonymous RAM and emits the byte `B` on port `0xe9`. The host observes a halt, releases everything and repeats. A separate busy guest tests interruption. A later milestone boots a pinned Linux kernel and initramfs to a serial marker without needing a disk or network.
 
@@ -63,15 +91,11 @@ The initial guest runs one vCPU, uses anonymous RAM and emits the byte `B` on po
 <!--docz:alternatives:start-->
 ## Alternatives Considered
 
-- Choose Blood packages with direct platform FFI so each package can be tested and consumed independently.
+- **Use an existing VMM through its API.** This is the shortest path to a working sandbox and stays the right choice for deployed workloads meanwhile. It tells us nothing about Blood.
+- **Wrap rust-vmm wholesale behind a native library.** This reuses mature device and memory code. Blood becomes a thin caller, and the question of what Blood can implement stays unanswered.
+- **Fix the wrapper boundary in this RFC.** A rule from day one is clear, but we lack the evidence for it. Requiring pure Blood could stall on one missing operation. Allowing wrappers freely would hide what Blood can already do.
 
-| Direction | What it buys | What remains unresolved |
-| --- | --- | --- |
-| Use an existing VMM through its API | Shortest path to a working sandbox | Blood's ability to implement a reusable KVM stack |
-| Wrap rust-vmm behind a native library | Reuses mature device and memory code | Another runtime boundary, ownership and build complexity |
-| Maintain C helpers | Can cover a missing language feature | Adds a second implementation language and build dependency |
-
-Keep existing VMMs available for deployed workloads while the package APIs mature.
+Deciding wrappers one at a time, in ADRs backed by experiments, keeps both the rule and its exceptions tied to evidence.
 
 <!--docz:alternatives:end-->
 
@@ -80,10 +104,13 @@ Keep existing VMMs available for deployed workloads while the package APIs matur
 
 | Risk | Impact | Likelihood | Mitigation |
 | --- | --- | --- | --- |
+| Blood compiler or standard library changes | Rework and invalidated results | High | Pin the compiler. Rerun conformance on upgrades |
+| Wrappers accumulate | The stack is Blood in name only | Unknown | One ADR per wrapper with a removal test. Count them at each decision review |
+| An upstream gap has no workaround | Dependent packages wait | Unknown | Block only dependent work. Report the gap upstream with the reproducer |
 | ABI drift | Incorrect kernel arguments | Unknown | Compare layouts and round trips on upgrades |
 | Lost stop request | Worker hangs | Unknown | Test entry races with an external watchdog |
 
-Defer ARM64, SMP, PCI, live migration, snapshots, vhost, production isolation claims and integration with a control plane. ARM64 needs separate register initialization, interrupts, boot conventions and native CI. Blood identifies itself as [early pre-alpha](https://blood-lang.org/). Pin the compiler and rerun conformance on upgrades. Never use untrusted tenants for these experiments.
+Defer ARM64, SMP, PCI, live migration, snapshots, vhost, production isolation claims and integration with a control plane. ARM64 needs separate register initialization, interrupts, boot conventions and native CI. Blood identifies itself as [early pre-alpha](https://blood-lang.org/). Never use untrusted tenants for these experiments.
 
 Before wider use, review host privileges, descriptor inheritance, input validation, resource limits, process confinement and the response to a guest that refuses to stop. An instruction completing under KVM proves functionality only.
 
@@ -92,19 +119,22 @@ Before wider use, review host privileges, descriptor inheritance, input validati
 <!--docz:criteria:start-->
 ## Success Criteria
 
+The exploration succeeds when every package in scope is classified with evidence: pure Blood, Blood with a recorded wrapper, or blocked on a named upstream gap.
+
 | Decision | Evidence required |
 | --- | --- |
 | Validate the single-vCPU package set | Reproducible toolchain, exact ABI comparison, correct exits in both build modes, stable RAM ownership, deterministic cleanup |
-| Continue with a documented limitation | Disable the affected optional capability with an explicit error and keep its gate open |
+| Continue with a recorded wrapper | The wrapper passes the same tests as a pure implementation would, and its ADR names the upstream change and removal test |
+| Continue with a documented limitation | The affected optional capability fails with an explicit error and its gate stays open |
 | Allow managed execution | A busy guest can be interrupted and joined repeatedly without use after unmap or a lost stop request |
 | Allow concurrent devices | A reviewed shared-memory contract, ordering evidence and queue stress results |
 | Pause affected work | Unexplained ABI mismatch, compiler miscompilation, silent memory corruption or unbounded shutdown |
 
-A missing hardware runner leaves the hardware decision open. A simulation pass cannot close it. See the [decision matrix](../impl/0001-phase-0-feasibility-experiments.md) for exact gates.
+A missing hardware runner leaves the hardware decision open. A simulation pass cannot close it. See the testing plan in [IMPL-0001](../impl/0001-phase-0-feasibility-experiments.md) for exact gates.
 
 ### Review questions
 
-- Can a fresh consumer build each public package without compiling or linking verification code?
+- Which wrappers exist, and what upstream change removes each?
 - Can a downstream caller misuse a mapping without explicitly entering the unsafe boundary?
 - Do repeat runs distinguish a guest failure, a host failure and an unsupported host?
 - Is owning the next component worth its maintenance cost compared with using an existing VMM?
@@ -114,8 +144,8 @@ A missing hardware runner leaves the hardware decision open. A simulation pass c
 <!--docz:references:start-->
 ## References
 
-Record a decision after the experiments. Keep rationale in a decision record and implementation detail in the [runtime design](../design/0001-kvm-ownership-and-execution.md).
+Record wrapper decisions and other accepted decisions as [ADRs](../adr/README.md). Keep implementation detail in the [runtime design](../design/0001-kvm-ownership-and-execution.md).
 
-[DESIGN-0001](../design/0001-kvm-ownership-and-execution.md) · [DESIGN-0002](../design/0002-repository-layout-and-package-boundaries.md) · [IMPL-0001](../impl/0001-phase-0-feasibility-experiments.md) · [INV-0002](../investigation/0002-evaluate-blood-and-rust-vmm-precedents.md)
+[DESIGN-0001](../design/0001-kvm-ownership-and-execution.md) · [DESIGN-0002](../design/0002-repository-layout-and-package-boundaries.md) · [IMPL-0001](../impl/0001-phase-0-feasibility-experiments.md) · [INV-0002](../investigation/0002-evaluate-blood-and-rust-vmm-precedents.md) · [INV-0004](../investigation/0004-adversarially-review-the-initial-documentation-set.md)
 
 <!--docz:references:end-->

@@ -27,6 +27,7 @@ created: 2026-12-24
   - [Plans](#plans)
 - [Conclusion](#conclusion)
 - [Recommendation](#recommendation)
+  - [Follow-up: RFC-0001 reframed](#follow-up-rfc-0001-reframed)
 - [References](#references)
 <!-- markdownlint-restore -->
 <!--toc:end-->
@@ -227,6 +228,23 @@ The design and plan findings are fixable inside the existing documents. None of 
 10. Regenerate `CHANGELOG.md` before merging and add `docz validate --strict` to CI. (E6)
 
 Items 1–3 are for the RFC author before acceptance. The rest can follow in this PR or the next.
+
+### Follow-up: RFC-0001 reframed
+
+After this review the author set the RFC's role: it states what the repository is attempting and makes no wrapper choice. RFC-0001 now describes a Blood implementation of rust-vmm, treats the pure-Blood question as exploration and sends each Rust or C wrapper to an ADR tracked against upstream Blood. That resolves D1 and the RFC half of A2, and it answers D2 with a classification outcome in place of a stop rule. D4 is addressed by the new risk table.
+
+The other documents still carry the earlier ban and now contradict the RFC:
+
+| Document | Statement to revisit |
+| --- | --- |
+| README | "All package and example code will be Blood" |
+| DESIGN-0001 | "Block unverified shapes", with no route to a recorded wrapper |
+| DESIGN-0002 | The check that fails on "foreign sources, prebuilt helpers", and a layout with no place for wrapper code |
+| IMPL-0001 | "A result obtained through a project-maintained foreign helper cannot satisfy a gate". The result vocabulary and evidence record have no wrapper or ADR field |
+| IMPL-0002 | "Build the guest using public packages with no foreign helper code" |
+| PR description | "All runtime code stays in Blood" |
+
+Recommendation 1 becomes: align these six with the RFC. Recommendation 2 is superseded.
 
 <!--docz:recommendation:end-->
 
