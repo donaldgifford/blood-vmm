@@ -109,6 +109,7 @@ blood-vmm/
     boot_linux/
   tools/
     abi_check/               C oracle and report comparator
+    depcheck/                dependency allowlist check
     bindgen/                 pinned inputs, allowlist and emitter
   spikes/
     p00/                     one runnable directory per experiment
@@ -194,9 +195,11 @@ No existing interface changes. This design constrains which package may import w
 
 External contributions can run the ordinary lane. Run reviewed revisions on a disposable KVM worker with access to the device and no deployment credentials. Print skipped hardware tests explicitly. A required hardware job fails on a missing device. Preserve machine-readable summaries and bounded logs. Avoid guest RAM dumps by default.
 
+Blood 0.0.21 accepts a use of any workspace member whether or not it is declared, so the compiler does not enforce the dependency table. `tools/depcheck/depcheck.sh` does. It reads the real package dependencies from `blood map --deps` and fails on any pair the allowlist lacks. P00 proves it rejects an undeclared use.
+
 Dependency checks cover three cases:
 
-- An import with no declared dependency fails.
+- An import the allowlist does not permit fails.
 - Verification code linked into a package fails.
 - Wrapper code with no accepted ADR fails.
 
@@ -220,10 +223,8 @@ Record the pinned compiler, host boundary and memory model as separate ADRs when
 <!--docz:open-questions:start-->
 ## Open Questions
 
-- Does the Blood build reject an undeclared import? The INV-0001 trial suggests it may not. If not, what enforces the dependency table?
 - Can package visibility restrict the slot call to trusted consumers?
 - What language is the binding generator written in, given that it must evaluate C macros?
-- Which C compiler builds the oracle? Both measurements so far used GCC. IMPL-0001 asked for Clang.
 - Is `native/` inside the package the right home for a wrapper, and how is a Rust wrapper built from a Blood workspace?
 - When does a package move to its own repository?
 

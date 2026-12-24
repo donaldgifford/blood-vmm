@@ -1,0 +1,13 @@
+namespace p05
+
+fn report(p: Probe) -> str {
+    "api_version=${p.api_version}\ncap_user_memory=${p.cap_user_memory}\ncap_immediate_exit=${p.cap_immediate_exit}\ncap_nr_vcpus=${p.cap_nr_vcpus}\nrun_mapping_size=${p.run_mapping_size}\nkvm_cloexec=${p.kvm_cloexec}\nvm_fd_distinct=${p.vm_fd_distinct}\n"
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio } {
+    provide { Sys } {
+        let text = try { report(probe()?) } catch { std.os.Errno { code } => "errno=$code\n" }
+        let _ = try std.sys.Stdio.write_out(text)
+        if text.starts_with("errno=") { 1 } else { 0 }
+    }
+}

@@ -1,0 +1,18 @@
+# Spikes
+
+One directory per Phase 0 experiment from
+[IMPL-0001](../docs/impl/0001-phase-0-feasibility-experiments.md). A spike
+calls the platform directly and uses no package structure, so a failure
+points at Blood and not at a package design.
+
+Each spike has a `run.sh` that prints one `RESULT Pnn PASS|FAIL|BLOCKED` line
+and exits non-zero on failure. `just test` runs them all. Spikes stay after
+their packages pass. They are rerun on every compiler upgrade.
+
+| Spike | Question | Needs KVM |
+| --- | --- | --- |
+| [p00](p00/) | Can we reproduce a native build? | No |
+| [p01](p01/) | Can Blood issue correctly shaped calls? | No |
+| [p05](p05/) | Can we open KVM and create a VM? | Yes. Reports BLOCKED without it |
+
+Results are recorded under [docs/evidence](../docs/evidence/).

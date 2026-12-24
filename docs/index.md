@@ -1,6 +1,6 @@
 # blood-vmm documentation
 
-Start with the setup investigation and the proposed RFC. The first milestone is a reproducible Linux x86_64 workspace for the low-level Blood packages. They underpin the future `blood-vmm` library. A Firecracker-style application is a downstream project. All twelve feasibility experiments remain open.
+Start with the setup investigation and the proposed RFC. The first milestone is a reproducible Linux x86_64 workspace for the low-level Blood packages. They underpin the future `blood-vmm` library. A Firecracker-style application is a downstream project. Phase 0 has started. P00, P01 and P05 have results.
 
 | Document | Purpose |
 | --- | --- |
@@ -14,5 +14,7 @@ Start with the setup investigation and the proposed RFC. The first milestone is 
 | [INV-0003](investigation/0003-measure-the-linux-x8664-kvm-abi.md) | Measure the Linux x86_64 KVM ABI |
 | [INV-0004](investigation/0004-adversarially-review-the-initial-documentation-set.md) | Adversarial review of this documentation set |
 | [INV-0005](investigation/0005-classify-each-package-as-pure-blood-or-wrapped.md) | Track which packages are pure Blood and which need a wrapper |
+
+Experiment results are under [evidence](evidence/README.md). The spikes that produce them are in `spikes/` at the repository root.
 
 The original proposal is preserved under `archive/ingest/` at the repository root. Record accepted decisions in [ADRs](adr/README.md).

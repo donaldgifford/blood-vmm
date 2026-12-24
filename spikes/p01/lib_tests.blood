@@ -1,0 +1,91 @@
+namespace p01
+
+fn errno_of_fail() -> i32 needs { Fx } {
+    try { Fx.none(3, FX_FAIL)?; 0 } catch { std.os.Errno { code } => code }
+}
+
+test "layouts match C" {
+    provide { Fx } {
+        assert Fx.sizeof_rec() == 32
+        assert Fx.sizeof_guarded() == 48
+    }
+}
+
+test "no argument: zero, positive and errno" {
+    provide { Fx } {
+        assert Fx.none(3, FX_ZERO)? == 0
+        assert Fx.none(3, FX_POSITIVE)? == 7
+        assert errno_of_fail() == 42
+        assert Fx.last_fd() == 3
+        assert Fx.last_req() == FX_FAIL
+    }
+}
+
+test "machine word above 32 bits arrives intact" {
+    provide { Fx } {
+        let big: u64 = 0xFEDCBA9876543210
+        assert Fx.word(9, FX_WORD, big)? == 0
+        assert Fx.last_word() == big
+    }
+}
+
+test "const struct is read by C" {
+    provide { Fx } {
+        let r = Rec { a: 0x11223344, b: 0x0102030405060708, c: [0xAA, 0, 0, 0, 0, 0, 0, 0xBB], d: 0x55667788 }
+        assert Fx.const_rec(4, FX_CONST, r)? == 0
+    }
+}
+
+test "output-only struct is written inside its guards" {
+    provide { Fx } {
+        let g = Guarded { pre: 0x5AFE5AFE5AFE5AFE, rec: Rec { a: 0, b: 0, c: [0; 8], d: 0 }, post: 0x0DDC0FFEE0DDF00D }
+        assert Fx.mut_guarded(4, FX_OUT, mut g)? == 0
+        assert g.rec.a == 0xA1A2A3A4
+        assert g.rec.b == 0xB1B2B3B4B5B6B7B8
+        assert g.rec.c[0] == 0xC0
+        assert g.rec.c[7] == 0xC7
+        assert g.rec.d == 0xD1D2D3D4
+        assert g.pre == 0x5AFE5AFE5AFE5AFE
+        assert g.post == 0x0DDC0FFEE0DDF00D
+    }
+}
+
+test "read/write struct round trips inside its guards" {
+    provide { Fx } {
+        let g = Guarded { pre: 1, rec: Rec { a: 10, b: 0x100000000, c: [1; 8], d: 40 }, post: 2 }
+        assert Fx.mut_guarded(4, FX_INOUT, mut g)? == 0
+        assert g.rec.a == 11
+        assert g.rec.b == 0x100000001
+        assert g.rec.c[3] == 2
+        assert g.rec.d == 41
+        assert g.pre == 1
+        assert g.post == 2
+    }
+}
+
+fn errno_bad_fd() -> i32 needs { Sys } {
+    let out = IntOut { value: 0 }
+    try { Sys.ioctl_int_out(-1, FIONREAD, mut out)?; 0 } catch { std.os.Errno { code } => code }
+}
+
+fn errno_not_a_tty(fd: i32) -> i32 needs { Sys } {
+    let out = IntOut { value: 0 }
+    try { Sys.ioctl_int_out(fd, TCGETS, mut out)?; 0 } catch { std.os.Errno { code } => code }
+}
+
+test "libc ioctl on real descriptors" {
+    provide { Sys } {
+        let fds = PipeFds { read_end: -1, write_end: -1 }
+        assert Sys.pipe(mut fds)? == 0
+        assert Sys.ioctl_none(fds.read_end, FIOCLEX)? == 0
+        let msg: [u8; 5] = [104, 101, 108, 108, 111]
+        assert Sys.write(fds.write_end, msg)? == 5
+        let pending = IntOut { value: -1 }
+        assert Sys.ioctl_int_out(fds.read_end, FIONREAD, mut pending)? == 0
+        assert pending.value == 5
+        assert errno_bad_fd() == 9
+        assert errno_not_a_tty(fds.read_end) == 25
+        assert Sys.close(fds.read_end)? == 0
+        assert Sys.close(fds.write_end)? == 0
+    }
+}

@@ -64,7 +64,7 @@ fmt-prettier +files:
 
 # ─── Test ───────────────────────────────────────────────────────────
 
-# Run every Phase 0 spike that needs no KVM device
+# Run every Phase 0 spike (KVM spikes report BLOCKED without /dev/kvm)
 [group('test')]
 test:
     @for r in spikes/p*/run.sh; do [ -x "$r" ] || continue; echo "== $r"; "$r"; done

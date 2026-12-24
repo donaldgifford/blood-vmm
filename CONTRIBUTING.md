@@ -8,7 +8,7 @@ issues, propose changes, and submit pull requests.
 ```bash
 mise install                      # toolchain pinned in mise.toml
 just lint                         # markdown, YAML, workflows and docz
-just test                         # Phase 0 spikes that need no KVM device
+just test                         # Phase 0 spikes; needs the Blood toolchain
 ```
 
 `just --list` enumerates every recipe.

@@ -15,6 +15,8 @@ The first integration example will exercise the public packages with a
 guest that writes `B` to port `0xe9` and halts.
 
 This repository is in the feasibility stage. There is no runnable VMM yet.
+The first experiments pass: a pure Blood program opens `/dev/kvm` and creates
+a VM. Run them with `just test`.
 Start with the [setup investigation](docs/investigation/0001-prepare-blood-vmm-for-phase-0.md)
 and the [architecture and implementation plans](docs/index.md).
 

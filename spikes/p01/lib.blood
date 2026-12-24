@@ -1,0 +1,63 @@
+namespace p01
+
+// Request numbers understood by fixture.c.
+pub const FX_ZERO: u64 = 1
+pub const FX_POSITIVE: u64 = 2
+pub const FX_FAIL: u64 = 3
+pub const FX_WORD: u64 = 4
+pub const FX_CONST: u64 = 5
+pub const FX_OUT: u64 = 6
+pub const FX_INOUT: u64 = 7
+
+// Linux requests used against real descriptors.
+pub const FIOCLEX: u64 = 0x5451
+pub const FIONREAD: u64 = 0x541B
+pub const TCGETS: u64 = 0x5401
+
+@repr(C) @derive(Copy)
+pub struct Rec {
+    a: u32
+    b: u64
+    c: [u8; 8]
+    d: u32
+}
+
+@repr(C) @derive(Copy)
+pub struct Guarded {
+    pre: u64
+    rec: Rec
+    post: u64
+}
+
+@repr(C) @derive(Copy)
+pub struct IntOut {
+    value: i32
+}
+
+@repr(C) @derive(Copy)
+pub struct PipeFds {
+    read_end: i32
+    write_end: i32
+}
+
+/// The fixture's variadic entry, bound once per argument shape.
+pub extern service Fx {
+    fn none(fd: i32, request: u64) -> i32 fails { std.os.Errno } = "fx_ioctl";
+    fn word(fd: i32, request: u64, ...arg: u64) -> i32 fails { std.os.Errno } = "fx_ioctl";
+    fn const_rec(fd: i32, request: u64, ...value: Rec) -> i32 fails { std.os.Errno } = "fx_ioctl";
+    fn mut_guarded(fd: i32, request: u64, ...mut value: Guarded) -> i32 fails { std.os.Errno } = "fx_ioctl";
+    fn last_word() -> u64 = "fx_last_word";
+    fn last_req() -> u64 = "fx_last_req";
+    fn last_fd() -> i32 = "fx_last_fd";
+    fn sizeof_rec() -> u64 = "fx_sizeof_rec";
+    fn sizeof_guarded() -> u64 = "fx_sizeof_guarded";
+}
+
+/// libc ioctl, bound once per argument shape.
+pub extern service Sys {
+    fn ioctl_none(fd: i32, request: u64) -> i32 fails { std.os.Errno } = "ioctl";
+    fn ioctl_int_out(fd: i32, request: u64, ...mut value: IntOut) -> i32 fails { std.os.Errno } = "ioctl";
+    fn pipe(mut fds: PipeFds) -> i32 fails { std.os.Errno } = "pipe";
+    fn close(fd: i32) -> i32 fails { std.os.Errno } = "close";
+    fn write(fd: i32, buf: [u8]) -> i64 fails { std.os.Errno } = "write";
+}
