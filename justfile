@@ -1,7 +1,6 @@
 # blood-vmm — task runner
 #
-# Project automation via just. Use either the Makefile or this justfile —
-# both expose the same target set with equivalent behavior.
+# Project automation via just. Run `mise install` first for the pinned tools.
 
 set shell := ["bash", "-eu", "-o", "pipefail", "-c"]
 
@@ -19,45 +18,60 @@ _default:
 
 # ─── Lint & format ─────────────────────────────────────────────────
 
-# Run markdownlint-cli2
+# Run every linter
+[group('lint')]
+lint: lint-md lint-yaml lint-actions lint-docs
+
+# Run markdownlint-cli2 (archive and generated files excluded)
 [group('lint')]
 lint-md:
-    @markdownlint-cli2 ./...
+    @markdownlint-cli2 "**/*.md" "#.claude" "#archive" "#CHANGELOG.md"
 
 # Run markdownlint-cli2 with --fix
 [group('lint')]
 lint-md-fix:
-    @markdownlint-cli2 --fix ./...
+    @markdownlint-cli2 --fix "**/*.md" "#.claude" "#archive" "#CHANGELOG.md"
 
 # Run yamllint
 [group('lint')]
 lint-yaml:
-    @yamllint ./...
+    @yamllint .
 
-# Run yamllint with --fix
+# Check YAML formatting with yamlfmt
 [group('lint')]
-lint-yaml-fix:
-    @yamllint --fix ./...
+lint-yaml-fmt:
+    @yamlfmt -lint .
 
-# Run yamlfmt
+# Format YAML with yamlfmt
 [group('lint')]
 fmt-yaml:
-    @yamlfmt ./...
+    @yamlfmt .
 
 # Lint GitHub Actions workflows
 [group('lint')]
 lint-actions:
     @actionlint
 
-
-# Run prettier
+# Validate docz documents and their indexes
 [group('lint')]
-fmt-prettier:
-    @prettier
+lint-docs:
+    @docz validate --strict
+
+# Format the given files with prettier (docz documents are not wrapped, so no repo-wide run)
+[group('lint')]
+fmt-prettier +files:
+    @prettier --write {{files}}
+
+# ─── Test ───────────────────────────────────────────────────────────
+
+# Run every Phase 0 spike that needs no KVM device
+[group('test')]
+test:
+    @for r in spikes/p*/run.sh; do [ -x "$r" ] || continue; echo "== $r"; "$r"; done
 
 # ─── Composite gates ────────────────────────────────────────────────
 
 # Pre-commit gate: lint + test
 [group('gate')]
-check: lint
+check: lint test
     @echo "✓ Pre-commit checks passed"

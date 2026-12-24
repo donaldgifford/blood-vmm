@@ -22,6 +22,20 @@ jobs:
       - name: Checkout code
         uses: actions/labeler@v6
 
+  lint:
+    name: Lint and docs
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Set up mise
+        uses: jdx/mise-action@v4
+        with:
+          experimental: true
+
+      - name: Lint markdown, YAML, workflows and docz documents
+        run: just lint
+
   security:
     name: Security Scan
     runs-on: ubuntu-latest
