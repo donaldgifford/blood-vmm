@@ -1,7 +1,7 @@
 ---
 id: INV-0002
 title: "Evaluate Blood and rust-vmm precedents"
-status: Open
+status: Concluded
 author: Donald Gifford
 created: 2026-12-24
 ---
@@ -88,7 +88,7 @@ Source review on 2026-12-24. The local Blood binary differs from the source snap
 
 ### Three examples to reproduce
 
-1. **Descriptor classes.** Starting from the [Rust crate example](https://docs.rs/kvm-ioctls/latest/kvm_ioctls/), trace which fd receives each operation. Mark every return as a value, a status or a new owner. Convert this table into fake-host expectations for P05 and P07.
+1. **Descriptor classes.** Starting from the [Rust crate example](https://docs.rs/kvm-ioctls/latest/kvm_ioctls/), trace which fd receives each operation. Mark every return as a value, a status or a new owner. Convert this table into scripted-host expectations, then confirm them live in P05 and P07.
 2. **Exit lifetime.** Follow the Rust I/O branch from the exit discriminator to the data offset. In Blood, force a second exit before attempting to answer the first token. The stale reply must fail without touching the current run area.
 3. **Registration safety.** Trace the safety comment around registering a memory region. Try to drop the backing mapping while the VM slot survives. Require compile rejection or a tested owner check.
 
@@ -121,7 +121,11 @@ This rules out that particular call on the tested compiler. P09 still needs to e
 <!--docz:conclusion:start-->
 ## Conclusion
 
-The Rust exit borrows the run mapping and trusts kernel offsets. Our parser also consumes synthetic buffers, so P06 must check every offset and copy output before re-entry. The unsafe Rust slot operation leaves backing lifetime to its caller. P04 must enforce it at the machine boundary.
+**Answer:** Yes for four boundaries and for the queue. Inconclusive for `machine`.
+
+rust-vmm separates generated declarations (kvm-bindings), typed calls (kvm-ioctls), guest addressing (vm-memory) and host helpers (vmm-sys-util). Those four interfaces justify the `kvm_bindings`, `kvm`, `vm_memory` and `vmm_sys` boundaries. Its queue code is testable without a device, which supports a separate `virtio_queue`. Nothing reviewed here justifies or rules out the `machine` package, which has no upstream counterpart.
+
+Two upstream choices should not be copied. The Rust exit borrows the run mapping and trusts kernel offsets. Our parser also consumes synthetic buffers, so P06 must check every offset and copy output before re-entry. The unsafe Rust slot operation leaves backing lifetime to its caller. P04 must enforce it at the machine boundary.
 
 <!--docz:conclusion:end-->
 

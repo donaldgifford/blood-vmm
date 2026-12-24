@@ -245,7 +245,7 @@ There is nothing to migrate. Capabilities arrive in this order, each behind its 
 - Who owns backing memory? This design proposes `vmm_sys` for the mapping primitive, `vm_memory` for the region and the machine for the lease. DESIGN-0002 allows moving the lease into `kvm`, which cannot depend on `vm_memory`.
 - Can Blood enforce a slot lease across package boundaries, or must the lease and the slot call share a package?
 - Can Blood keep a worker on one native thread while it blocks in `KVM_RUN`?
-- Which stop path is primary? A signal kept blocked outside `KVM_RUN` and unblocked with `KVM_SET_SIGNAL_MASK` may avoid running Blood code in a handler. It needs checking against the KVM API before P08.
+- Which stop path is primary? The KVM API documents two. A handler can set `immediate_exit`. Or a signal can stay blocked in the thread and be unblocked only during `KVM_RUN` with `KVM_SET_SIGNAL_MASK`, which returns `EINTR` without delivering the signal. The second runs no Blood code in a handler. The kernel documentation notes it scales worse, which matters little for one vCPU. P08 should try both.
 - Which package holds `Bus`, the exit dispatcher and `StopHandle`?
 - Which host operations need a wrapper? INV-0005 tracks the answer per capability.
 

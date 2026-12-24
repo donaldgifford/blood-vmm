@@ -1,7 +1,7 @@
 ---
 id: INV-0003
 title: "Measure the Linux x86_64 KVM ABI"
-status: Open
+status: Concluded
 author: Donald Gifford
 created: 2026-12-24
 ---
@@ -19,6 +19,7 @@ created: 2026-12-24
 - [Approach](#approach)
 - [Environment](#environment)
 - [Findings](#findings)
+  - [Rows the first guest also needs](#rows-the-first-guest-also-needs)
   - [Guest fixture cross-check](#guest-fixture-cross-check)
 - [Conclusion](#conclusion)
 - [Recommendation](#recommendation)
@@ -84,6 +85,8 @@ int main(void) {
 
 **Measured** with Debian GCC 14.2.0 and installed Linux UAPI headers reporting 6.12.122 in `linux/version.h`. This is a header version. It says nothing about the running kernel or available KVM extensions. Both Blood and `/dev/kvm` were absent from the original measurement environment.
 
+**Repeated** on 2026-12-24 with GCC 16.2.0 and Linux UAPI headers reporting 7.2.0, taken from the glibc 2.44 development output in the Nix store. This host has no `/usr/include`. The two builds therefore used different header versions.
+
 <!--docz:environment:end-->
 
 <!--docz:findings:start-->
@@ -115,6 +118,31 @@ Input SHA-256 values for the two primary headers follow. For the real generator,
 e812e5d92a9fde76872400a07be9c2f24b8337406c48df6469aa9a0e6fc1cada  /usr/include/x86_64-linux-gnu/asm/kvm.h
 ```
 
+The second build read these headers.
+
+```text
+daee7c0791e7b8766c5db9fb20a55b4b8be3fd4e40d6c55977bafd396c164ea8  linux/kvm.h
+3cb456b89ca7ba816638275628a463b803d30f4f974a9331cf4f99f4a64abd91  asm/kvm.h
+```
+
+### Rows the first guest also needs
+
+The probe above samples five fields. P05 and P07 consume more. These rows were added with the same `L` and `R` macros and run once on the second build only.
+
+```text
+kvm_run immediate_exit=1
+kvm_run io.direction=32 io.size=33 io.port=34 io.count=36 io.data_offset=40
+kvm_run mmio.phys_addr=32 mmio.data=40 mmio.len=48 mmio.is_write=52
+kvm_sregs cs=0
+kvm_regs rflags=136
+KVM_SET_TSS_ADDR=0xae47
+KVM_SET_IDENTITY_MAP_ADDR=0x4008ae48
+KVM_CAP_USER_MEMORY=3 KVM_CAP_NR_VCPUS=9 KVM_CAP_IMMEDIATE_EXIT=136
+KVM_EXIT_IO=2 KVM_EXIT_HLT=5 KVM_EXIT_MMIO=6
+```
+
+One compiler and one header set produced these. They are the starting list for P02, not verified constants.
+
 ### Guest fixture cross-check
 
 The original review disassembled the proposed P07 instruction bytes with `objdump -D -b binary -mi8086 guest.bin`. The decoded instructions were:
@@ -132,7 +160,11 @@ This confirms the intended 16-bit instruction encoding only. Observing the actua
 <!--docz:conclusion:start-->
 ## Conclusion
 
-A second build with GCC 16.2.0 matched all five layout and eleven request rows. Blood round trips, complete header provenance and live mapping length remain open.
+**Answer:** Yes. The two builds agree on every sampled row.
+
+A second build with GCC 16.2.0 and UAPI 7.2.0 headers matched all five layout and eleven request rows from the 6.12.122 build. The hypothesis holds across two compilers and two header versions.
+
+P02 should reproduce the sixteen original rows plus the rows listed under "Rows the first guest also needs". Blood round trips and a pinned transitive header set remain open and belong to P02.
 
 <!--docz:conclusion:end-->
 

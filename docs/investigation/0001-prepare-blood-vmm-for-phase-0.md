@@ -66,7 +66,7 @@ Read the repository README and all eight intake files, inspect the recipes and a
 | --- | --- |
 | Host | Linux x86_64 |
 
-24 December 2026, Linux 6.18.59 x86_64, GCC 16.2.0, Docz 2.8.1 and Blood 0.0.21 (ecd70744, store vintage 84dcf744). No standalone `clang` on PATH or `/dev/kvm` device. The upstream snapshot below differs from the installed compiler.
+24 December 2026, Linux 6.18.59 x86_64, GCC 16.2.0, Docz 2.8.1 and Blood 0.0.21 (ecd70744, store vintage 84dcf744). No standalone `clang` on PATH. The session that ran these checks could not see `/dev/kvm`. The workstation does have it: [INV-0004](0004-adversarially-review-the-initial-documentation-set.md) later opened the device and read API version 12. The upstream snapshot below differs from the installed compiler.
 
 <!--docz:environment:end-->
 
@@ -102,7 +102,21 @@ The Rust implementation distinguishes value and pointer calls, retains integer c
 
 ### Intake disposition
 
-The original README became the basis of the active index. The seven numbered files map in order to [RFC-0001](../rfc/0001-build-reusable-kvm-components-in-blood.md) · [DESIGN-0001](../design/0001-kvm-ownership-and-execution.md) · [DESIGN-0002](../design/0002-repository-layout-and-package-boundaries.md) · [IMPL-0001](../impl/0001-phase-0-feasibility-experiments.md) · [IMPL-0002](../impl/0002-delivery-roadmap.md) · [INV-0002](../investigation/0002-evaluate-blood-and-rust-vmm-precedents.md) · [INV-0003](../investigation/0003-measure-the-linux-x8664-kvm-abi.md). The unmodified snapshot lives in `archive/ingest/` outside the published docs tree. Its original relative links assume a different extraction layout. Use the active index for navigation. Keep the RFC proposed, designs and plans in draft, and record ADRs only after reviewing results.
+The original README became the basis of the active index. The seven numbered files map in order to [RFC-0001](../rfc/0001-build-reusable-kvm-components-in-blood.md) · [DESIGN-0001](../design/0001-kvm-ownership-and-execution.md) · [DESIGN-0002](../design/0002-repository-layout-and-package-boundaries.md) · [IMPL-0001](../impl/0001-phase-0-feasibility-experiments.md) · [IMPL-0002](../impl/0002-delivery-roadmap.md) · [INV-0002](../investigation/0002-evaluate-blood-and-rust-vmm-precedents.md) · [INV-0003](../investigation/0003-measure-the-linux-x8664-kvm-abi.md). The unmodified snapshot lives in `archive/ingest/` outside the published docs tree. Its original relative links assume a different extraction layout. Use the active index for navigation.
+
+The mapping is by file, not by content. The active documents have since diverged from the archive, which is kept byte for byte and is superseded wherever the two disagree.
+
+| Topic | Archive | Active documents |
+| --- | --- | --- |
+| What the RFC asks for | Approve a bounded feasibility effort | Build a Blood implementation of rust-vmm and classify each package |
+| Wrappers | A narrow C boundary is preferred up front | Pure Blood first. Each Rust or C wrapper gets an ADR when found |
+| Result values | PASS, FAIL, BLOCKED, PASS_WITH_ADAPTER | PASS, PASS_WITH_WRAPPER, FAIL, BLOCKED |
+| Layout | `vmm_sys/native/` and `apps/microvm/` | Wrapper code beside the package that needs it. No application. `pkg/blood_vmm/` added |
+| Roadmap phase 1 | Extract packages from spikes | Build core packages during validation |
+| Roadmap phase 5 | A MicroVM command-line application | The `blood-vmm` library |
+| Links | Written for a different extraction layout | 14 of the archive's 26 relative links do not resolve in place |
+
+Keep the RFC proposed, designs and plans in draft, and record ADRs only after reviewing results.
 
 <!--docz:findings:end-->
 

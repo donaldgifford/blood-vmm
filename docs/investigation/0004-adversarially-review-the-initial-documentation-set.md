@@ -29,6 +29,7 @@ created: 2026-12-24
 - [Recommendation](#recommendation)
   - [Follow-up: RFC-0001 reframed](#follow-up-rfc-0001-reframed)
   - [Follow-up: tracker and restructure](#follow-up-tracker-and-restructure)
+  - [Follow-up: remaining findings](#follow-up-remaining-findings)
 - [References](#references)
 <!-- markdownlint-restore -->
 <!--toc:end-->
@@ -266,6 +267,28 @@ Recommendation 1 becomes: align these six with the RFC. Recommendation 2 is supe
 | A1, D3, E1, E2, E3, E6, E7, P3, P4 | Open |
 
 IMPL-0001 also gains a fourth result value, PASS_WITH_WRAPPER, to match the RFC's "continue with a recorded wrapper" row.
+
+### Follow-up: remaining findings
+
+A third pass closed what could be closed without a decision from the author.
+
+| Finding | State |
+| --- | --- |
+| A1, A2 | INV-0001 now carries a disposition table and says the archive is superseded where the two disagree. The archive itself stays byte for byte, so its 14 links stay broken by design |
+| E1 | Corrected in INV-0001 and the PR description. A C probe opened `/dev/kvm` on this host and read API version 12, `KVM_CAP_IMMEDIATE_EXIT` 1, 16 vCPUs and a 12,288-byte run mapping |
+| E2, E3 | INV-0003 records the second header set and the extra rows |
+| E6 | `CHANGELOG.md` regenerated. Adding `docz validate --strict` to CI is still open |
+| G4 | Confirmed against the KVM API and written into DESIGN-0001 as two documented paths for P08 to try |
+| P2 | The INV-0002 wording is fixed |
+| P3 | INV-0002 now answers its question. INV-0002 and INV-0003 are Concluded |
+| E7 | Accepted. The skew is inherent until the compiler is pinned in P00 |
+
+Four items need the author:
+
+- **D3:** whether P07 runs as a spike or through the packages, and what a failure means in each case.
+- **G1, G2:** the owner of backing memory, and the packages for `Bus`, the dispatcher, `StopHandle` and x86 setup.
+- **P4:** the missing LICENSE file, the broken `just` recipes that CONTRIBUTING recommends, and whether `docs/evidence/` should be published.
+- **E6:** a CI job for Docz validation.
 
 <!--docz:recommendation:end-->
 
