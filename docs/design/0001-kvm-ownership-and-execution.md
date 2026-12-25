@@ -1,0 +1,278 @@
+---
+id: DESIGN-0001
+title: "KVM ownership and execution"
+status: Draft
+author: Donald Gifford
+created: 2026-12-24
+---
+
+<!-- markdownlint-disable-file MD025 MD041 -->
+
+# DESIGN-0001: KVM ownership and execution
+
+<!--toc:start-->
+<!-- markdownlint-capture -->
+<!-- markdownlint-disable MD013 -->
+- [Overview](#overview)
+- [Goals and Non-Goals](#goals-and-non-goals)
+  - [Goals](#goals)
+  - [Non-Goals](#non-goals)
+- [Background](#background)
+- [Detailed Design](#detailed-design)
+  - [Host boundary](#host-boundary)
+  - [Memory ownership](#memory-ownership)
+  - [Run mapping](#run-mapping)
+  - [Execution protocol](#execution-protocol)
+  - [Thread and stop protocol](#thread-and-stop-protocol)
+  - [Teardown](#teardown)
+  - [Device seams](#device-seams)
+- [API / Interface Changes](#api--interface-changes)
+- [Data Model](#data-model)
+- [Testing Strategy](#testing-strategy)
+- [Migration / Rollout Plan](#migration--rollout-plan)
+- [Open Questions](#open-questions)
+- [References](#references)
+<!-- markdownlint-restore -->
+<!--toc:end-->
+
+<!--docz:overview:start-->
+## Overview
+
+This design covers who owns each KVM resource and how a vCPU runs, exits, stops and is torn down. It spans the `vmm_sys`, `kvm`, `vm_memory`, `vm_device` and `machine` packages from [DESIGN-0002](../design/0002-repository-layout-and-package-boundaries.md).
+
+The `blood-vmm` library composes the machine and its providers. Applications supply policy. Low-level examples can use the packages directly. `vmm_sys` owns raw host calls. `kvm` selects requests, checks capabilities, validates results and translates exits. `vm_memory` owns guest RAM and checked address translation. A device receives a bounded operation. Only `kvm` interprets a run page.
+
+```mermaid
+flowchart TD
+    A["Downstream application"] --> BVM["blood-vmm library"]
+    BVM --> M["Machine and slot registry"]
+    BVM --> L["Linux loader"]
+    M --> V["vCPU owner"]
+    M --> G["Guest memory"]
+    V --> K["Typed KVM calls"]
+    V --> D["Exit dispatcher"]
+    D --> S["Serial model"]
+    D --> Q["VirtIO device"]
+    Q --> G
+    L --> G
+    K --> B["Generated UAPI"]
+    K --> H["vmm_sys host service"]
+    G --> H
+```
+
+<!--docz:overview:end-->
+
+## Goals and Non-Goals
+
+<!--docz:goals:start-->
+### Goals
+
+- Backing RAM outlives every slot registration that refers to it.
+- Each exit is answered at most once. Late and duplicate replies are rejected.
+- One native worker owns a vCPU from creation to close.
+- A busy guest can be stopped and its worker joined within a bound.
+- Every acquired resource is released exactly once, including after partial construction.
+- A caller can tell a guest failure, a host failure and an unsupported host apart.
+- Ownership and exit logic can be tested on a host without KVM.
+
+<!--docz:goals:end-->
+
+<!--docz:non-goals:start-->
+### Non-Goals
+
+- Concurrent device access to guest memory. That waits for P09.
+- More than one vCPU.
+- Live migration, snapshots and ARM64.
+- Production isolation claims.
+- Deciding which operations are pure Blood. [INV-0005](../investigation/0005-classify-each-package-as-pure-blood-or-wrapped.md) tracks that and ADRs record each wrapper.
+
+<!--docz:non-goals:end-->
+
+<!--docz:background:start-->
+## Background
+
+[RFC-0001](../rfc/0001-build-reusable-kvm-components-in-blood.md) sets the scope. [INV-0002](../investigation/0002-evaluate-blood-and-rust-vmm-precedents.md) read the rust-vmm implementation and found two points this design answers directly:
+
+- rust-vmm marks memory registration unsafe and leaves the backing lifetime to the caller. Here the VM owner in `kvm` takes the mapping and holds it for as long as the slot is registered.
+- rust-vmm returns an exit that borrows the run mapping. Here small payloads are copied into owned events and reply destinations stay private.
+
+Three facts from the [Linux KVM API](https://docs.kernel.org/virt/kvm/api.html) shape the protocol. Port I/O and MMIO complete only when `KVM_RUN` is entered again. `immediate_exit` is sampled at entry and cannot wake a running guest. The run mapping length comes from `KVM_GET_VCPU_MMAP_SIZE`, not from the size of the C structure.
+
+<!--docz:background:end-->
+
+<!--docz:detailed-design:start-->
+## Detailed Design
+
+### Host boundary
+
+Use a small injectable host service for descriptor, mapping and ioctl operations. The real implementation uses the Blood standard library or calls libc through explicitly granted symbols. A scripted implementation returns ordered results, named failure points and a ledger of live resources. Tests assert each expected call was consumed exactly once.
+
+Give each request a descriptor class, argument kind and success rule. P01 verifies the Blood declaration for each argument shape: no argument, scalar, const pointer and writable pointer. An unverified shape is never called. If Blood cannot express a shape, record the gap in INV-0005 and decide a wrapper in an ADR. A wrapper sits behind the same host service, so callers do not change when it is added or removed.
+
+Keep the declarations private and expose typed Blood operations. Zero reserved bytes. Capture errno before any logging or cleanup. Distinguish API values, returned descriptors including zero, and zero-only success. Check mappings against `MAP_FAILED`. Set close-on-exec during acquisition where available and verify inherited-descriptor behavior. Never retry all syscalls blindly. A retry of `close` can close a reused descriptor on Linux.
+
+Owners do not call the `extern service` directly, because Blood cannot replace one with a fake. They call an ordinary host service. Its real layer forwards to the private declarations and its fake layer keeps a ledger. Other packages have to name that service in `needs`, so it is public. Each of its operations therefore takes a key with a private field, which only the owning package can build. [P04](../evidence/p04.md) showed that a caller in another package cannot forge the key or call an operation without it.
+
+### Memory ownership
+
+Guest physical addresses and host addresses are different types. Use half-open regions. For a requested guest range check `gpa >= base`, calculate `delta = gpa - base`, require `delta < length` and `size <= length - delta` before adding a host address. Reject zero-length registrations and accesses, wrapping endpoints, duplicate slots and overlaps. Require host-page alignment for initial RAM and reject cross-region transfers until a segmented API exists.
+
+Three packages share the work:
+
+- `vmm_sys` owns the raw mapping primitive. `kvm` needs it for the run page and cannot depend on `vm_memory`.
+- The `kvm` VM owner takes a `vmm_sys` mapping when it installs a slot and holds it until the slot is removed or the VM is closed. Callers name a slot. There is no separate lease value.
+- `vm_memory` adds guest addressing and checked access over RAM the VM holds.
+- `machine` decides which regions exist and when. It holds no lease.
+
+The first plan gave `machine` a lease that tied a region to a slot. [P04](../evidence/p04.md) tried that shape with a lease held apart from its VM. The lease could be handed to the wrong VM, which leaked its RAM, and nothing tied the lease's lifetime to the VM's. Blood's privacy works per package, not per set of trusted packages, so `kvm` cannot open the slot call to `machine` alone. The slot call and the owner of the RAM behind it therefore share a package. This is still pure Blood and adds no dependency.
+
+P04 ran two packages against a fake host with made-up addresses. It did not build `vmm_sys`, `kvm` and `vm_memory`. P11 repeats the lifecycle on real KVM.
+
+1. Allocate anonymous writable RAM and initialize the payload before running.
+2. Reserve a slot and move the mapping into the VM owner. Publish the slot only after the kernel accepts it. If the kernel refuses, release the mapping.
+3. While registered, prevent resize, release and unrestricted writable slices. Keep initial device access synchronous with the stopped vCPU.
+4. Stop and join all users before removing slots. A zero-sized region removes the slot. If removal fails, the VM owner keeps the mapping and the slot stays taken. Close the VM descriptor first, then release what it still holds. If ownership is uncertain, terminate the isolated worker process.
+
+### Run mapping
+
+Use a separate shared read/write mapping at vCPU descriptor offset zero. Obtain its length from `KVM_GET_VCPU_MMAP_SIZE`. Validate that all accessed fields fit. The C structure size is a layout measurement, never a mapping length.
+
+### Execution protocol
+
+```mermaid
+stateDiagram-v2
+    [*] --> Ready
+    Ready --> Running: enter KVM
+    Ready --> Stopped: stop requested before entry
+    Running --> Running: EINTR and execution still requested
+    Running --> Pending: IO or MMIO
+    Pending --> Running: supply result and reenter
+    Pending --> Draining: stop requested
+    Draining --> Stopped: reentry confirms completion
+    Draining --> Failed: completion cannot be established
+    Running --> Stopped: terminal exit or requested interruption
+    Running --> Failed: unexpected exit
+    Pending --> Failed: invalid payload
+    Stopped --> [*]
+    Failed --> [*]
+```
+
+After a successful run, inspect the discriminator before the union. On syscall failure, ignore stale exit bytes. Copy small output data into an owned event. For input, keep the destination private, validate the reply size and associate it with a monotonically increasing exit ID. Reject late or duplicated responses.
+
+| Case | Handling |
+| --- | --- |
+| Port I/O | Validate direction, width 1/2/4, positive count, checked product, offset and remaining mapped bytes. Enforce a configured transfer cap |
+| MMIO | Validate length 1–8, read/write flag and address range. Copy exactly the inline payload length |
+| HLT | Terminal only for the smoke guest after its expected output. A Linux guest may idle |
+| Shutdown, fail-entry or internal error | Preserve a bounded diagnostic and stop. Never mistake these for the expected halt |
+| EINTR | Inspect the stop flag. Retry only when execution remains requested |
+| Unknown reason | Return the numeric reason without interpreting unknown union fields |
+
+I/O and MMIO complete on re-entry. After responding, enter `KVM_RUN` again before reporting consistent state. When stopping with pending work, use the documented pending-signal or immediate-exit completion path. If completion cannot be established, fail the run and discard the VM. Never claim a resumable state.
+
+### Thread and stop protocol
+
+Create and run the vCPU on the same native worker. KVM recommends this for performance and it simplifies ownership. CPU pinning is optional. A task scheduler must demonstrate stable native thread identity and progress while another worker blocks.
+
+Publish a stop request with synchronization, then target the worker with a tested signal. P08 must show the chosen path is safe in Blood before it is relied on. `immediate_exit` is sampled on entry and cannot by itself wake a running guest. Guard the entry race, clear stale flags before reuse and test early, in-run and repeated notifications. If a handler runs, it must not allocate, lock or log. A watchdog outside the VM process enforces a deadline.
+
+### Teardown
+
+Shutdown order is stop new dispatch → finish pending work or mark failed → join workers → release run mappings and vCPU descriptors → remove slots → release RAM → close VM and KVM handles. Unwind partial construction in reverse acquisition order. Save the first failure and attach cleanup failures separately.
+
+### Device seams
+
+Use owned event messages between workers. Never move a borrowed run-page pointer through a channel. Volatile access alone provides no inter-thread synchronization, so concurrent device access to guest memory stays disabled until P09 establishes which operations provide ordering.
+
+<!--docz:detailed-design:end-->
+
+<!--docz:api-changes:start-->
+## API / Interface Changes
+
+Nothing exists yet, so every interface here is new. Names describe behavior. The concrete Blood signatures depend on P01 and P04.
+
+| Owner | Operations | Invariant |
+| --- | --- | --- |
+| Kvm | open, api_version, check_extension, run_mapping_size, create_vm | Require API 12. Preserve integer capability values, including zero |
+| Vm | create_vcpu, install_slot, remove_slot, close | Same address space as creator. One authoritative slot table. Holds the mapping behind every slot |
+| Region | initialize, copy_in, copy_out | Guest addressing over RAM a VM holds. Stable base and length while the slot exists |
+| Machine | attach_region, start, request_stop, join, close | Sole coordinator of VM, regions and worker handles |
+| Vcpu | configure, run_once, respond, finish_pending | Exactly one execution owner. One outstanding exit at most |
+| StopHandle | request_stop | Can notify the worker without exposing its descriptor or mutable run page |
+| Bus | register_range, dispatch | Reject overlap, overflow and unsupported widths before invoking a device |
+
+| Contract | Package |
+| --- | --- |
+| Kvm, Vm, Vcpu | `kvm` |
+| Region | `vm_memory` |
+| Bus and the device interface | `vm_device` |
+| Machine, StopHandle, the exit dispatcher | `machine` |
+| x86_64 register and CPU setup | A module inside `machine`, so another architecture or host can be added beside it |
+
+`kvm` produces typed exits and exposes a narrow handle for the immediate-exit flag. `machine` runs the vCPU loop, routes exits to the bus and owns the worker a stop request targets.
+
+Use linear resources where the compiler can enforce consumption. Test early returns and partial creation. Where the type system cannot encode a relationship, keep constructors private and enforce state transitions in the owner. Never permit copying an owning descriptor through a public integer conversion. In Blood 0.0.21 a `priv` field can be read from another package, though not written or used to build the struct. A caller can learn a descriptor number, so no public operation may accept one.
+
+<!--docz:api-changes:end-->
+
+<!--docz:data-model:start-->
+## Data Model
+
+| Record | Fields | Held by |
+| --- | --- | --- |
+| Slot entry | Slot ID, guest range, retained region, registration state | Machine, one table per VM |
+| Pending reply | vCPU, exit ID, direction, expected size, private destination | Vcpu, at most one |
+| Stop state | Requested flag, worker identity | Machine, shared with StopHandle |
+| Host error | Operation, descriptor kind, optional slot or vCPU ID, errno, failure category | Returned to the caller |
+
+Failure categories stay distinct: unsupported capability, invalid state, malformed exit, guest shutdown and host syscall failure.
+
+<!--docz:data-model:end-->
+
+<!--docz:testing:start-->
+## Testing Strategy
+
+Experiments are specified in [IMPL-0001](../impl/0001-phase-0-feasibility-experiments.md).
+
+| Property | Experiment |
+| --- | --- |
+| Call shapes and errno | P01 |
+| Mapping stability and single release | P03 |
+| Descriptor and slot ownership, partial construction | P04 |
+| Malformed exits, stale and duplicate replies | P06 |
+| Completion on re-entry with a real guest | P07 |
+| Stop races and worker identity | P08 |
+| Repeated lifecycle and injected failures | P11 |
+
+The scripted host service carries P04, P06 and the simulated half of P11 on hosts without KVM.
+
+<!--docz:testing:end-->
+
+<!--docz:rollout:start-->
+## Migration / Rollout Plan
+
+There is nothing to migrate. Capabilities arrive in this order, each behind its gate:
+
+1. A synchronous port sink, enough for the P07 guest.
+2. A serial model behind the same bus.
+3. An epoll reactor for asynchronous devices, after P10.
+4. VirtIO-MMIO, only once P09 establishes which operations provide device ordering.
+
+<!--docz:rollout:end-->
+
+<!--docz:open-questions:start-->
+## Open Questions
+
+- How does `vm_memory` reach the bytes of a mapping the `kvm` VM owner holds? `kvm` cannot depend on `vm_memory`. One option is that the VM lends a view of the mapping and `vm_memory` wraps the view. P04 did not test this.
+- Can Blood keep a worker on one native thread while it blocks in `KVM_RUN`?
+- Which stop path is primary? The KVM API documents two. A handler can set `immediate_exit`. Or a signal can stay blocked in the thread and be unblocked only during `KVM_RUN` with `KVM_SET_SIGNAL_MASK`, which returns `EINTR` without delivering the signal. The second runs no Blood code in a handler. The kernel documentation notes it scales worse, which matters little for one vCPU. P08 should try both.
+- Which host operations need a wrapper? INV-0005 tracks the answer per capability.
+
+<!--docz:open-questions:end-->
+
+<!--docz:references:start-->
+## References
+
+[RFC-0001](../rfc/0001-build-reusable-kvm-components-in-blood.md) · [DESIGN-0002](../design/0002-repository-layout-and-package-boundaries.md) · [IMPL-0001](../impl/0001-phase-0-feasibility-experiments.md) · [INV-0002](../investigation/0002-evaluate-blood-and-rust-vmm-precedents.md) · [INV-0004](../investigation/0004-adversarially-review-the-initial-documentation-set.md) · [INV-0005](../investigation/0005-classify-each-package-as-pure-blood-or-wrapped.md)
+
+<!--docz:references:end-->

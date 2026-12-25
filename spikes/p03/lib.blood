@@ -1,0 +1,84 @@
+namespace p03
+
+pub const PROT_READ: i32 = 1
+pub const PROT_WRITE: i32 = 2
+pub const MAP_SHARED: i32 = 1
+pub const MAP_PRIVATE: i32 = 2
+pub const MAP_ANONYMOUS: i32 = 0x20
+pub const MS_ASYNC: i32 = 1
+pub const EBADF: i32 = 9
+pub const ENOMEM: i32 = 12
+pub const EINVAL: i32 = 22
+pub const PAGE: u64 = 4096
+
+/// `MAP_FAILED` is all ones, not null.
+pub const MAP_FAILED: u64 = 0xFFFFFFFFFFFFFFFF
+
+pub extern service Sys {
+    fn mmap(addr: u64, len: u64, prot: i32, flags: i32, fd: i32, offset: i64) -> i64 fails { std.os.Errno } = "mmap";
+    fn mmap_raw(addr: u64, len: u64, prot: i32, flags: i32, fd: i32, offset: i64) -> u64 = "mmap";
+    fn munmap(addr: u64, len: u64) -> i32 fails { std.os.Errno } = "munmap";
+    fn msync(addr: u64, len: u64, flags: i32) -> i32 fails { std.os.Errno } = "msync";
+    fn memfd_create(name: std.ffi.CStr, flags: u32) -> i32 fails { std.os.Errno } = "memfd_create";
+    fn ftruncate(fd: i32, len: i64) -> i32 fails { std.os.Errno } = "ftruncate";
+    fn close(fd: i32) -> i32 fails { std.os.Errno } = "close";
+}
+
+/// An access outside a mapping.
+@derive(Copy, Show)
+pub struct OutOfRange { offset: u64, len: u64 }
+
+/// An owned OS mapping. It is linear, so it must be released exactly once,
+/// and its fields are private, so only this file can build or copy one.
+pub linear struct Mapping {
+    priv addr: u64
+    priv len: u64
+}
+
+fn map(len: u64, flags: i32, fd: i32, offset: i64) -> Mapping needs { Sys } fails { std.os.Errno } {
+    if len == 0 { fail std.os.Errno { code: EINVAL } }
+    let addr = Sys.mmap(0, len, PROT_READ + PROT_WRITE, flags, fd, offset)?
+    Mapping { addr: addr.to_u64(), len }
+}
+
+/// Private anonymous writable memory, the shape guest RAM uses.
+pub fn Mapping.anonymous(len: u64) -> Mapping needs { Sys } fails { std.os.Errno } {
+    map(len, MAP_PRIVATE + MAP_ANONYMOUS, -1, 0)?
+}
+
+/// A shared writable view of `fd`, the shape the vCPU run page uses.
+pub fn Mapping.shared(fd: i32, len: u64, offset: i64) -> Mapping needs { Sys } fails { std.os.Errno } {
+    map(len, MAP_SHARED, fd, offset)?
+}
+
+pub fn Mapping.base(m: Mapping) -> u64 { m.addr }
+
+pub fn Mapping.len(m: Mapping) -> u64 { m.len }
+
+pub fn Mapping.read(m: Mapping, offset: u64) -> u8 needs { std.Unsafe } fails { OutOfRange } {
+    if offset >= m.len { fail OutOfRange { offset, len: m.len } }
+    std.ffi.Ptr.from_raw<u8>(m.addr + offset).read()
+}
+
+pub fn Mapping.write(m: Mapping, offset: u64, value: u8) needs { std.Unsafe } fails { OutOfRange } {
+    if offset >= m.len { fail OutOfRange { offset, len: m.len } }
+    std.ffi.MutPtr.from_raw<u8>(m.addr + offset).write(value)
+}
+
+/// Unmaps and consumes the owner.
+pub fn Mapping.release(move m: Mapping) needs { Sys } fails { std.os.Errno } {
+    let Mapping { addr, len } = move m
+    let _ = Sys.munmap(addr, len)?
+}
+
+/// Unmaps and consumes the owner, ignoring the result. For `defer`.
+pub fn Mapping.release_quiet(move m: Mapping) needs { Sys } {
+    let Mapping { addr, len } = move m
+    let _ = try Sys.munmap(addr, len)
+}
+
+/// True while `[addr, addr + len)` is mapped. `msync` reports `ENOMEM` for a
+/// range with no mapping.
+pub fn is_mapped(addr: u64, len: u64) -> bool needs { Sys } {
+    try { Sys.msync(addr, len, MS_ASYNC)?; true } catch { std.os.Errno { .. } => false }
+}

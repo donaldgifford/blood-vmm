@@ -1,0 +1,113 @@
+namespace owner
+
+/// Why an owner refused a request before asking the host.
+@derive(Copy, Eq, Show)
+pub enum Reason { ZeroLength, Misaligned, DuplicateSlot, Overlap, WrongApiVersion, UnknownSlot }
+
+@derive(Copy, Show)
+pub struct Refused { reason: Reason }
+
+/// The open `/dev/kvm` descriptor. Linear, with a private field: it cannot be
+/// copied, forged outside this package, or dropped without `close`.
+pub linear struct Kvm { priv fd: i32 }
+
+@derive(Copy)
+struct Span { slot: u32, gpa: u64, len: u64, addr: u64, retained: bool }
+
+/// A VM descriptor, its slot table and the RAM behind each slot. A separate
+/// region lease was tried first: it could be handed to the wrong VM, which
+/// leaked its RAM, so the VM owns the regions and callers name slots.
+pub linear struct Vm {
+    priv fd: i32
+    priv spans: Vec<Span>
+}
+
+pub fn Kvm.open() -> Kvm needs { Host } fails { std.os.Errno, Refused } {
+    let fd = Host.open_kvm(key())?
+    let version = try { Host.api_version(key(), fd)? } catch { std.os.Errno { code } => { let _ = Host.close(key(), fd); fail std.os.Errno { code } } }
+    if version != KVM_API_VERSION {
+        let _ = Host.close(key(), fd)
+        fail Refused { reason: Reason.WrongApiVersion }
+    }
+    Kvm { fd }
+}
+
+pub fn Kvm.close(move k: Kvm) needs { Host } {
+    let Kvm { fd } = move k
+    let _ = Host.close(key(), fd)
+}
+
+/// Borrows the KVM descriptor. The new VM owns its own descriptor.
+pub fn Kvm.create_vm(k: Kvm) -> Vm needs { Host } fails { std.os.Errno } {
+    let fd = Host.create_vm(key(), k.fd)?
+    Vm { fd, spans: Vec.new() }
+}
+
+pub fn Vm.region_count(vm: Vm) -> u64 {
+    let n: u64 = 0
+    for s in vm.spans { if !s.retained { n = n + 1 } }
+    n
+}
+
+pub fn Vm.retained_count(vm: Vm) -> u64 {
+    let n: u64 = 0
+    for s in vm.spans { if s.retained { n = n + 1 } }
+    n
+}
+
+/// Maps RAM and registers it. Nothing stays mapped when this fails.
+pub fn Vm.add_region(mut vm: Vm, slot: u32, gpa: u64, len: u64) needs { Host } fails { std.os.Errno, Refused } {
+    if len == 0 { fail Refused { reason: Reason.ZeroLength } }
+    if gpa % PAGE != 0 || len % PAGE != 0 { fail Refused { reason: Reason.Misaligned } }
+    for s in vm.spans {
+        if s.slot == slot { fail Refused { reason: Reason.DuplicateSlot } }
+        if gpa < s.gpa + s.len && s.gpa < gpa + len { fail Refused { reason: Reason.Overlap } }
+    }
+    let addr = Host.map(key(), len)?
+    let rc = Host.set_region(key(), vm.fd, slot, gpa, len, addr)
+    if rc != 0 {
+        let _ = Host.unmap(key(), addr, len)
+        fail std.os.Errno { code: 0 - rc }
+    }
+    vm.spans.push(Span { slot, gpa, len, addr, retained: false })
+}
+
+/// Deletes the slot, then unmaps. When the delete fails the kernel may still
+/// reference the RAM, so the VM retains it until `Vm.close`.
+pub fn Vm.remove_region(mut vm: Vm, slot: u32) needs { Host } fails { std.os.Errno, Refused } {
+    let at: i64 = -1
+    for i in 0..vm.spans.len() {
+        if vm.spans[i].slot == slot && !vm.spans[i].retained { at = i.to_i64() }
+    }
+    if at < 0 { fail Refused { reason: Reason.UnknownSlot } }
+    let span = vm.spans[at.to_u64()]
+    let rc = Host.set_region(key(), vm.fd, slot, 0, 0, 0)
+    if rc != 0 {
+        vm.spans[at.to_u64()].retained = true
+        fail std.os.Errno { code: 0 - rc }
+    }
+    let kept: Vec<Span> = Vec.new()
+    for s in vm.spans { if s.slot != slot { kept.push(s) } }
+    vm.spans = move kept
+    let _ = Host.unmap(key(), span.addr, span.len)
+}
+
+/// Closes the VM descriptor, which destroys the VM and its slots, then frees
+/// every region still held, retained ones included.
+pub fn Vm.close(move vm: Vm) needs { Host } {
+    let Vm { fd, spans } = move vm
+    let _ = Host.close(key(), fd)
+    for s in spans { let _ = Host.unmap(key(), s.addr, s.len) }
+}
+
+/// A stop request that may be repeated. Only the first one reaches the host.
+pub struct Stopper { priv stopped: bool }
+
+pub fn Stopper.new() -> Stopper { Stopper { stopped: false } }
+
+pub fn Stopper.stop(mut s: Stopper) -> bool needs { Host } {
+    if s.stopped { return false }
+    s.stopped = true
+    let _ = Host.kick(key())
+    true
+}

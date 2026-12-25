@@ -1,0 +1,11 @@
+namespace client
+
+test "another package drives the owners through the public API" {
+    provide { owner.Host.Fake } {
+        assert boot(16)? == 1
+        assert owner.Fake.trace() == "open:0 vm:1 map:1048576 set:0 close:1 unmap:1048576 close:0"
+        assert owner.Fake.open_fds() == 0
+        assert owner.Fake.live_maps() == 0
+        assert owner.Fake.dangling() == 0
+    }
+}

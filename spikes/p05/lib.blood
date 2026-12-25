@@ -1,0 +1,72 @@
+namespace p05
+
+// Values measured from the Linux UAPI headers by INV-0003.
+pub const KVM_GET_API_VERSION: u64 = 0xAE00
+pub const KVM_CREATE_VM: u64 = 0xAE01
+pub const KVM_CHECK_EXTENSION: u64 = 0xAE03
+pub const KVM_GET_VCPU_MMAP_SIZE: u64 = 0xAE04
+pub const KVM_CAP_USER_MEMORY: u64 = 3
+pub const KVM_CAP_NR_VCPUS: u64 = 9
+pub const KVM_CAP_IMMEDIATE_EXIT: u64 = 136
+
+pub const O_RDWR: i32 = 2
+pub const O_CLOEXEC: i32 = 0x80000
+pub const F_GETFD: i32 = 1
+pub const FD_CLOEXEC: i32 = 1
+
+/// libc calls for the KVM control path, one binding per argument shape.
+pub extern service Sys {
+    fn open(path: std.ffi.CStr, flags: i32) -> i32 fails { std.os.Errno } = "open";
+    fn ioctl_none(fd: i32, request: u64) -> i32 fails { std.os.Errno } = "ioctl";
+    fn ioctl_word(fd: i32, request: u64, ...arg: u64) -> i32 fails { std.os.Errno } = "ioctl";
+    fn fcntl_get(fd: i32, cmd: i32) -> i32 fails { std.os.Errno } = "fcntl";
+    fn close(fd: i32) -> i32 fails { std.os.Errno } = "close";
+}
+
+/// What the control path reports. Capability values stay integers.
+@derive(Copy, Eq, Show)
+pub struct Probe {
+    api_version: i32
+    cap_user_memory: i32
+    cap_immediate_exit: i32
+    cap_nr_vcpus: i32
+    run_mapping_size: i32
+    kvm_cloexec: bool
+    vm_fd_distinct: bool
+}
+
+pub fn probe() -> Probe needs { Sys } fails { std.os.Errno } {
+    let kvm = Sys.open(c"/dev/kvm", O_RDWR + O_CLOEXEC)?
+    let api = Sys.ioctl_none(kvm, KVM_GET_API_VERSION)?
+    let user_memory = Sys.ioctl_word(kvm, KVM_CHECK_EXTENSION, KVM_CAP_USER_MEMORY)?
+    let immediate_exit = Sys.ioctl_word(kvm, KVM_CHECK_EXTENSION, KVM_CAP_IMMEDIATE_EXIT)?
+    let nr_vcpus = Sys.ioctl_word(kvm, KVM_CHECK_EXTENSION, KVM_CAP_NR_VCPUS)?
+    let run_size = Sys.ioctl_none(kvm, KVM_GET_VCPU_MMAP_SIZE)?
+    let cloexec = Sys.fcntl_get(kvm, F_GETFD)? == FD_CLOEXEC
+    let vm = Sys.ioctl_word(kvm, KVM_CREATE_VM, 0)?
+    let distinct = vm > 2 && vm != kvm
+    Sys.close(vm)?
+    Sys.close(kvm)?
+    Probe {
+        api_version: api,
+        cap_user_memory: user_memory,
+        cap_immediate_exit: immediate_exit,
+        cap_nr_vcpus: nr_vcpus,
+        run_mapping_size: run_size,
+        kvm_cloexec: cloexec,
+        vm_fd_distinct: distinct,
+    }
+}
+
+/// errno from opening a path that does not exist.
+priv fn errno_missing_path() -> i32 needs { Sys } {
+    try { Sys.open(c"/dev/kvm-does-not-exist", O_RDWR + O_CLOEXEC)?; 0 } catch { std.os.Errno { code } => code }
+}
+
+/// errno from a KVM request on a descriptor that is not KVM.
+priv fn errno_not_kvm() -> i32 needs { Sys } fails { std.os.Errno } {
+    let fd = Sys.open(c"/dev/null", O_RDWR + O_CLOEXEC)?
+    let code = try { Sys.ioctl_none(fd, KVM_GET_API_VERSION)?; 0 } catch { std.os.Errno { code } => code }
+    Sys.close(fd)?
+    code
+}

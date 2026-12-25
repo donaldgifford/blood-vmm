@@ -38,5 +38,10 @@
       "Bash(just *)",
       "WebFetch(domain:docs.anthropic.com)"
     ]
+  },
+  "worktree": {
+    "symlinkDirectories": [
+      "docs/blood"
+    ]
   }
 }

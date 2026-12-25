@@ -1,0 +1,9 @@
+Package {
+    name: "p02"
+    version: "0.1.0"
+    toolchain: "0.0.21"
+    ffi: Ffi {
+        symbols: ["p02_*"]
+        linux: Link { c_sources: ["fixture.c"] }
+    }
+}

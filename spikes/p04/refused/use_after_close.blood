@@ -1,0 +1,9 @@
+
+test "refused: using a descriptor after closing it" {
+    provide { owner.Host.Fake } {
+        let k = owner.Kvm.open()?
+        k.close()
+        let vm = k.create_vm()?
+        vm.close()
+    }
+}

@@ -1,0 +1,11 @@
+namespace p05
+
+// These two cases need no KVM device.
+
+test "a missing device path reports ENOENT" {
+    provide { Sys } { assert errno_missing_path() == 2 }
+}
+
+test "a KVM request on /dev/null reports ENOTTY" {
+    provide { Sys } { assert errno_not_kvm()? == 25 }
+}

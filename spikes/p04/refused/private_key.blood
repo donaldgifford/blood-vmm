@@ -1,0 +1,8 @@
+
+test "refused: calling the owner's private key function" {
+    provide { owner.Host.Fake } {
+        let k = owner.Kvm.open()?
+        let _ = owner.Host.close(owner.key(), 0)
+        k.close()
+    }
+}

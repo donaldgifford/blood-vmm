@@ -34,5 +34,7 @@ docz create design "Your Design Title"
 <!-- markdownlint-disable MD013 -->
 | ID | Title | Status | Date | Author | Link |
 | --- | --- | --- | --- | --- | --- |
+| DESIGN-0001 | KVM ownership and execution | Draft | 2026-12-24 | Donald Gifford | [0001-kvm-ownership-and-execution.md](0001-kvm-ownership-and-execution.md) |
+| DESIGN-0002 | Repository layout and package boundaries | Draft | 2026-12-24 | Donald Gifford | [0002-repository-layout-and-package-boundaries.md](0002-repository-layout-and-package-boundaries.md) |
 <!-- markdownlint-restore -->
 <!-- END DOCZ AUTO-GENERATED -->

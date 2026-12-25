@@ -1,0 +1,7 @@
+
+test "refused: forging an owner from a number" {
+    provide { owner.Host.Fake } {
+        let k = owner.Kvm { fd: 0 }
+        k.close()
+    }
+}

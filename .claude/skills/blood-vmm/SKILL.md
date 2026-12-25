@@ -1,0 +1,52 @@
+---
+name: blood-vmm
+description: Blood patterns this repository has verified by experiment - FFI call shapes for ioctl, C struct and union layouts, owned mmap mappings, linear descriptor owners, borrowed slots, keyed host services with fake layers, and the conventions for Phase 0 spikes and evidence records. Use when writing or reviewing Blood code in blood-vmm, adding a spike, binding a libc or KVM call, or designing who owns a descriptor, mapping or memory slot.
+---
+
+# blood-vmm patterns
+
+Each pattern names the spike that proved it. Read the spike before copying the pattern. Results apply to the Blood version in that spike's evidence record under `docs/evidence/`.
+
+## FFI
+
+| Need | Pattern | Proven in |
+| --- | --- | --- |
+| A variadic C call such as `ioctl` | One binding per argument shape on the same symbol: none, `...arg: u64`, `...value: T`, `...mut value: T` | `spikes/p01` |
+| errno | `fails { std.os.Errno }` on the binding. A second binding with no `fails` row returns the raw value | `spikes/p01`, `spikes/p03` |
+| A C struct | `@repr(C) @derive(Copy) pub struct`, padding written as fields | `spikes/p02` |
+| A C union | `@repr(C, union) struct`. Reaching a struct member needs `std.Unsafe` | `spikes/p02` |
+| Raw bytes of a mapping | `std.ffi.Ptr.from_raw<u8>(addr).read()`, `MutPtr.write`, under `std.Unsafe`, after a bounds check | `spikes/p03` |
+| A C string | `c"/dev/kvm"` | `spikes/p05` |
+
+- A package needs an `ffi` block in `package.blood` to use `std.Unsafe`, and must list every symbol. A missing grant passes `blood check` and is refused at `blood test`.
+- There is no offset query. Prove field positions by round trip against a C fixture built from the real headers.
+
+## Ownership
+
+| Need | Pattern | Proven in |
+| --- | --- | --- |
+| A resource released exactly once | `linear struct` with `priv` fields and a `close(move x)` | `spikes/p03`, `spikes/p04` |
+| Release on every path | `defer Owner.close(move x)` right after acquiring | `spikes/p03` |
+| Stop other packages calling a public service | Every operation takes a key struct with a `priv` field | `spikes/p04` |
+| A fake host for tests | An ordinary `service` with a real layer and a fake layer. An `extern service` cannot be replaced | `spikes/p04` |
+| Fake state | `std.sync.Shared<std.sync.Mutex<T>>` in the layer, read and written with `Shared.with_mutex` | `spikes/p04` |
+
+Tried once in a scratch package, not yet in a spike:
+
+- A `linear struct` with `view` fields keeps its sources alive and unmoved until it is consumed. Another package cannot release the source first. Such a struct cannot be stored beside the values it borrows, or returned from the function that owns them.
+
+## Things that bite
+
+- A linear value must be consumed on every path, including a failed `assert`. Put the scenario in a helper with `defer` and assert on what it returns.
+- `try expr` wraps one failure type. With two, use `try { expr? } catch { A { .. } => .., B { .. } => .. }`.
+- A workspace member's `package.blood` may not set `toolchain`. It belongs in `workspace.blood`.
+- zsh: never name a shell variable `path`.
+
+## Spikes
+
+- One directory per experiment in IMPL-0001: `spikes/pNN/` with `README.md` and `run.sh`.
+- `run.sh` copies sources to a temporary directory, passes `--db` there, runs development and release profiles, and prints one `RESULT PNN PASS|FAIL|BLOCKED` line. It exits non-zero on failure.
+- Every spike has negative controls: a planted error that must fail, or misuse the compiler must refuse. Check the diagnostic code, not only the exit status.
+- A spike that needs `/dev/kvm` reports BLOCKED and exits zero without it.
+- Add the directory to `blood_roots` in the `justfile`.
+- Record the result in `docs/evidence/pNN.md`, then update the tables in INV-0005, the checkbox in IMPL-0001 and both index READMEs. List where the spike differs from its task.

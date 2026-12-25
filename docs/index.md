@@ -1,26 +1,20 @@
-# blood-vmm
+# blood-vmm documentation
 
-**Proposal for review • 23 December 2026 • Linux x86_64 first**
+Start with the setup investigation and the proposed RFC. The first milestone is a reproducible Linux x86_64 workspace for the low-level Blood packages. They underpin the future `blood-vmm` library. A Firecracker-style application is a downstream project. Phase 0 has started. P00, P01 and P05 have results.
 
-Can Blood own the KVM lifecycle from opening a descriptor to tearing down a
-guest? The first proof is one byte of port output followed by a halt. The second
-is stopping a vCPU that would otherwise run forever. Together they test the two
-sides of the API that matter most to a caller.
+| Document | Purpose |
+| --- | --- |
+| [INV-0001](investigation/0001-prepare-blood-vmm-for-phase-0.md) | Prepare blood-vmm for Phase 0 |
+| [RFC-0001](rfc/0001-build-reusable-kvm-components-in-blood.md) | Build reusable KVM components in Blood |
+| [DESIGN-0001](design/0001-kvm-ownership-and-execution.md) | KVM ownership and execution |
+| [DESIGN-0002](design/0002-repository-layout-and-package-boundaries.md) | Repository layout and package boundaries |
+| [IMPL-0001](impl/0001-phase-0-feasibility-experiments.md) | Phase 0 feasibility experiments |
+| [IMPL-0002](impl/0002-delivery-roadmap.md) | Delivery roadmap |
+| [INV-0002](investigation/0002-evaluate-blood-and-rust-vmm-precedents.md) | Evaluate Blood and rust-vmm precedents |
+| [INV-0003](investigation/0003-measure-the-linux-x8664-kvm-abi.md) | Measure the Linux x86_64 KVM ABI |
+| [INV-0004](investigation/0004-adversarially-review-the-initial-documentation-set.md) | Adversarial review of this documentation set |
+| [INV-0005](investigation/0005-classify-each-package-as-pure-blood-or-wrapped.md) | Track which packages are pure Blood and which need a wrapper |
 
-| Document                                     | Use it to                                                            |
-| -------------------------------------------- | -------------------------------------------------------------------- |
-| [RFC 0001](docs/01-blood-vmm-rfc.md)         | Decide whether to fund the feasibility work and where to stop        |
-| [Runtime design](docs/02-runtime-design.md)  | Review ownership, host calls, exit handling and teardown             |
-| [Repository design](docs/03-repository.md)   | Assign packages, dependency rules, generation and CI                 |
-| [Phase 0 experiments](docs/04-phase-zero.md) | Run twelve experiments with negative cases and evidence requirements |
-| [Implementation roadmap](docs/05-roadmap.md) | Schedule parallel work and merge dependent changes in order          |
-| [Prior work](docs/06-prior-work.md)          | Trace decisions to rust-vmm, Blood and the Linux API                 |
-| [C baseline](docs/07-abi-baseline.md)        | Reproduce the local header measurements and design the comparison    |
+Experiment results are under [evidence](evidence/README.md). The spikes that produce them are in `spikes/` at the repository root.
 
-Start with work item P00, then split the ABI, memory, thread and exit-decoding
-work. Only the C header sample has been executed here. All Blood and KVM
-outcomes remain open.
-
-The archive contains documentation only. Its root mirrors the proposed
-repository so links work after extraction. Package names and interfaces are
-proposals.
+The original proposal is preserved under `archive/ingest/` at the repository root. Record accepted decisions in [ADRs](adr/README.md).

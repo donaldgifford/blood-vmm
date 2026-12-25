@@ -1,0 +1,258 @@
+namespace owner
+
+const NONE: u32 = 0
+const ERRNO: u32 = 100
+
+fn balanced() -> bool needs { Fake } {
+    Fake.open_fds() == 0 && Fake.live_maps() == 0 && Fake.live_slots() == 0 && Fake.bad_releases() == 0 && Fake.dangling() == 0
+}
+
+fn code_of(reason: Reason) -> u32 {
+    match reason {
+        Reason.ZeroLength => 1
+        Reason.Misaligned => 2
+        Reason.DuplicateSlot => 3
+        Reason.Overlap => 4
+        Reason.WrongApiVersion => 5
+        Reason.UnknownSlot => 6
+    }
+}
+
+/// `NONE` on success, a reason code when refused, `ERRNO + code` otherwise.
+fn try_add(mut vm: Vm, slot: u32, gpa: u64, len: u64) -> u32 needs { Host } {
+    try { vm.add_region(slot, gpa, len)?; NONE } catch {
+        Refused { reason } => code_of(reason)
+        std.os.Errno { code } => ERRNO + code.to_u32()
+    }
+}
+
+fn try_remove(mut vm: Vm, slot: u32) -> u32 needs { Host } {
+    try { vm.remove_region(slot)?; NONE } catch {
+        Refused { reason } => code_of(reason)
+        std.os.Errno { code } => ERRNO + code.to_u32()
+    }
+}
+
+fn try_open() -> u32 needs { Host } {
+    try {
+        let k = Kvm.open()?
+        k.close()
+        NONE
+    } catch {
+        Refused { reason } => code_of(reason)
+        std.os.Errno { code } => ERRNO + code.to_u32()
+    }
+}
+
+/// Opens everything, then leaves early through `?` when `slot_b` collides.
+/// The deferred releases must still run, in reverse order.
+fn scoped(slot_b: u32, tidy: bool) -> u64 needs { Host } fails { std.os.Errno, Refused } {
+    let kvm = Kvm.open()?
+    defer Kvm.close(move kvm)
+    let vm = kvm.create_vm()?
+    defer Vm.close(move vm)
+    vm.add_region(0, 0, 4 * PAGE)?
+    vm.add_region(slot_b, 16 * PAGE, PAGE)?
+    let n = vm.region_count()
+    if tidy {
+        vm.remove_region(slot_b)?
+        vm.remove_region(0)?
+    }
+    n
+}
+
+fn try_scoped(slot_b: u32, tidy: bool) -> u32 needs { Host } {
+    try { let _ = scoped(slot_b, tidy)?; NONE } catch {
+        Refused { reason } => code_of(reason)
+        std.os.Errno { code } => ERRNO + code.to_u32()
+    }
+}
+
+/// One VM, no regions.
+fn bare() needs { Host } fails { std.os.Errno, Refused } {
+    let kvm = Kvm.open()?
+    defer Kvm.close(move kvm)
+    let vm = kvm.create_vm()?
+    vm.close()
+}
+
+/// One VM with one region. Runs `probes` bad requests against it and returns
+/// how many were refused with the expected reason and no host call.
+fn refusals() -> u64 needs { Host, Fake } fails { std.os.Errno, Refused } {
+    let kvm = Kvm.open()?
+    defer Kvm.close(move kvm)
+    let vm = kvm.create_vm()?
+    defer Vm.close(move vm)
+    vm.add_region(0, 0, 16 * PAGE)?
+    let before = Fake.trace()
+    let good: u64 = 0
+    if try_add(mut vm, 1, 32 * PAGE, 0) == 1 { good = good + 1 }
+    if try_add(mut vm, 1, 32 * PAGE + 1, PAGE) == 2 { good = good + 1 }
+    if try_add(mut vm, 0, 32 * PAGE, PAGE) == 3 { good = good + 1 }
+    if try_add(mut vm, 1, 15 * PAGE, 2 * PAGE) == 4 { good = good + 1 }
+    if try_add(mut vm, 1, 0, PAGE) == 4 { good = good + 1 }
+    if Fake.trace() == before && vm.region_count() == 1 { good = good + 1 }
+    good
+}
+
+/// Injects one failure into `op`, tries to add slot 0, then adds it for real.
+/// Returns the first attempt's code.
+fn add_after_failure(op: u8, code: i32) -> u32 needs { Host, Fake } fails { std.os.Errno, Refused } {
+    let kvm = Kvm.open()?
+    defer Kvm.close(move kvm)
+    let vm = kvm.create_vm()?
+    defer Vm.close(move vm)
+    Fake.fail_next(op, code)
+    let first = try_add(mut vm, 0, 0, PAGE)
+    if Fake.live_maps() != 0 || vm.region_count() != 0 { return ERRNO }
+    // The slot is free again.
+    if try_add(mut vm, 0, 0, PAGE) != NONE { return ERRNO }
+    if try_remove(mut vm, 0) != NONE { return ERRNO }
+    first
+}
+
+/// Fails the delete, then closes the VM. Returns true when the RAM stayed
+/// mapped and registered and the slot stayed taken in between.
+fn failed_removal() -> bool needs { Host, Fake } fails { std.os.Errno, Refused } {
+    let kvm = Kvm.open()?
+    defer Kvm.close(move kvm)
+    let vm = kvm.create_vm()?
+    defer Vm.close(move vm)
+    vm.add_region(0, 0, 4 * PAGE)?
+    Fake.fail_next(OP_DELETE, EINVAL)
+    let code = try_remove(mut vm, 0)
+    code == ERRNO + EINVAL.to_u32() && Fake.unmaps() == 0 && Fake.live_maps() == 1 && Fake.live_slots() == 1 && vm.retained_count() == 1 && try_add(mut vm, 0, 64 * PAGE, PAGE) == 3
+}
+
+/// Removes VM one's slot through VM two, then removes it twice through one.
+/// Returns true when only the one valid removal reached the host.
+fn wrong_removals() -> bool needs { Host, Fake } fails { std.os.Errno, Refused } {
+    let kvm = Kvm.open()?
+    defer Kvm.close(move kvm)
+    let one = kvm.create_vm()?
+    defer Vm.close(move one)
+    let two = kvm.create_vm()?
+    defer Vm.close(move two)
+    one.add_region(0, 0, PAGE)?
+    let through_two = try_remove(mut two, 0)
+    let untouched = Fake.deletes() == 0 && Fake.unmaps() == 0 && Fake.live_slots() == 1
+    let first = try_remove(mut one, 0)
+    let second = try_remove(mut one, 0)
+    through_two == 6 && untouched && first == NONE && second == 6 && Fake.deletes() == 1 && Fake.unmaps() == 1
+}
+
+test "the ordered ledger of a clean lifecycle" {
+    provide { Host.Fake } {
+        assert try_scoped(1, true) == NONE
+        assert Fake.trace() == "open:0 vm:1 map:1048576 set:0 map:1069056 set:1 delete:1 unmap:1069056 delete:0 unmap:1048576 close:1 close:0"
+        assert balanced()
+    }
+}
+
+test "descriptor zero is an ordinary descriptor" {
+    provide { Host.Fake } {
+        bare()?
+        assert Fake.trace() == "open:0 vm:1 close:1 close:0"
+        assert Fake.closes() == 2
+        assert balanced()
+    }
+}
+
+test "a wrong API version closes the descriptor and refuses" {
+    provide { Host.Fake } {
+        Fake.set_api_version(11)
+        assert try_open() == 5
+        assert Fake.trace() == "open:0 close:0"
+        assert balanced()
+    }
+}
+
+test "denied access opens nothing" {
+    provide { Host.Fake } {
+        Fake.fail_next(OP_OPEN, EACCES)
+        assert try_open() == ERRNO + EACCES.to_u32()
+        assert Fake.trace() == ""
+        assert balanced()
+    }
+}
+
+test "bad region requests are refused before the host is asked" {
+    provide { Host.Fake } {
+        assert refusals()? == 6
+        assert balanced()
+    }
+}
+
+test "a failed map leaves nothing behind" {
+    provide { Host.Fake } {
+        assert add_after_failure(OP_MAP, ENOMEM)? == ERRNO + ENOMEM.to_u32()
+        assert Fake.unmaps() == 1
+        assert balanced()
+    }
+}
+
+test "a failed registration unmaps the RAM it just mapped" {
+    provide { Host.Fake } {
+        assert add_after_failure(OP_SET, EINVAL)? == ERRNO + EINVAL.to_u32()
+        assert Fake.trace() == "open:0 vm:1 map:1048576 unmap:1048576 map:1056768 set:0 delete:0 unmap:1056768 close:1 close:0"
+        assert balanced()
+    }
+}
+
+test "a failed removal retains RAM until the VM is closed" {
+    provide { Host.Fake } {
+        assert failed_removal()?
+        // The VM descriptor closes before the RAM goes.
+        assert Fake.trace() == "open:0 vm:1 map:1048576 set:0 close:1 unmap:1048576 close:0"
+        assert balanced()
+    }
+}
+
+test "an early return releases everything in reverse order" {
+    provide { Host.Fake } {
+        assert try_scoped(0, true) == 3
+        // No delete was issued: closing the VM destroyed the slot, then the
+        // RAM went.
+        assert Fake.trace() == "open:0 vm:1 map:1048576 set:0 close:1 unmap:1048576 close:0"
+        assert balanced()
+    }
+}
+
+test "a slot can only be removed once, from its own VM" {
+    provide { Host.Fake } {
+        assert wrong_removals()?
+        assert balanced()
+    }
+}
+
+test "closing a VM releases regions the caller never removed" {
+    provide { Host.Fake } {
+        assert try_scoped(1, false) == NONE
+        assert Fake.trace() == "open:0 vm:1 map:1048576 set:0 map:1069056 set:1 close:1 unmap:1048576 unmap:1069056 close:0"
+        assert balanced()
+    }
+}
+
+test "repeated stop reaches the host once" {
+    provide { Host.Fake } {
+        let s = Stopper.new()
+        assert s.stop()
+        assert !s.stop()
+        assert !s.stop()
+        assert Fake.kicks() == 1
+    }
+}
+
+test "100 lifecycles stay balanced" {
+    provide { Host.Fake } {
+        let good: u64 = 0
+        for i in 0..100 {
+            if try_scoped(1, true) == NONE { good = good + 1 }
+        }
+        assert good == 100
+        assert Fake.closes() == 200
+        assert Fake.unmaps() == 200
+        assert Fake.deletes() == 200
+        assert balanced()
+    }
+}
