@@ -18,6 +18,8 @@ Each pattern names the spike that proved it. Read the spike before copying the p
 | A C union | `@repr(C, union) struct`. Reaching a struct member needs `std.Unsafe` | `spikes/p02` |
 | Raw bytes of a mapping | `std.ffi.Ptr.from_raw<u8>(addr).read()`, `MutPtr.write`, under `std.Unsafe`, after a bounds check | `spikes/p03` |
 | A C string | `c"/dev/kvm"` | `spikes/p05` |
+| A C call from a forked task | Declare the service `shareable extern service` | `spikes/p08` |
+| Stop a thread blocked in `KVM_RUN` | Block the signal in the main thread first, `KVM_SET_SIGNAL_MASK` with an empty set in the worker, a stop flag in an `Atomic`, then `tgkill`. `KVM_RUN` returns `EINTR`, and `sigtimedwait` takes the pending signal. No handler | `spikes/p08` |
 | Memory the kernel writes | A service with `len`, `get` and `put`. A live layer does checked `Ptr` reads, a fixture layer holds a `Vec<u8>`. The reader never holds an address | `spikes/p06` |
 | A dependency that links C | `Dep { name: "x", allow_ffi: true }` in the package that depends on it | `spikes/p06` |
 

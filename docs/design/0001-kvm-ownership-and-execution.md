@@ -175,7 +175,7 @@ I/O and MMIO complete on re-entry. After responding, enter `KVM_RUN` again befor
 
 Create and run the vCPU on the same native worker. KVM recommends this for performance and it simplifies ownership. CPU pinning is optional. A task scheduler must demonstrate stable native thread identity and progress while another worker blocks.
 
-Publish a stop request with synchronization, then target the worker with a tested signal. P08 must show the chosen path is safe in Blood before it is relied on. `immediate_exit` is sampled on entry and cannot by itself wake a running guest. Guard the entry race, clear stale flags before reuse and test early, in-run and repeated notifications. If a handler runs, it must not allocate, lock or log. A watchdog outside the VM process enforces a deadline.
+Publish a stop request with synchronization, then target the worker with a tested signal. [P08](../evidence/p08.md) showed one path is safe in Blood: the signal stays blocked in every thread and `KVM_SET_SIGNAL_MASK` unblocks it only inside `KVM_RUN`, which returns `EINTR` without running a handler. On that path a signal sent before entry is still pending at entry. `immediate_exit` is sampled on entry and cannot by itself wake a running guest. Guard the entry race, clear stale flags before reuse and test early, in-run and repeated notifications. If a handler runs, it must not allocate, lock or log. A watchdog outside the VM process enforces a deadline.
 
 ### Teardown
 
@@ -267,7 +267,7 @@ There is nothing to migrate. Capabilities arrive in this order, each behind its 
 - A layer's operations cannot change plain layer state. Which machine state needs a `Shared<Mutex<T>>`, and does that cost anything on the exit path?
 - Does the sealed span hold up once windows read and write bytes from a vCPU thread? P04b only translated addresses from a pool task.
 - Can Blood keep a worker on one native thread while it blocks in `KVM_RUN`?
-- Which stop path is primary? The KVM API documents two. A handler can set `immediate_exit`. Or a signal can stay blocked in the thread and be unblocked only during `KVM_RUN` with `KVM_SET_SIGNAL_MASK`, which returns `EINTR` without delivering the signal. The second runs no Blood code in a handler. The kernel documentation notes it scales worse, which matters little for one vCPU. P08 should try both.
+- Which stop path is primary? The KVM API documents two. A handler can set `immediate_exit`. Or a signal can stay blocked in the thread and be unblocked only during `KVM_RUN` with `KVM_SET_SIGNAL_MASK`, which returns `EINTR` without delivering the signal. [P08](../evidence/p08.md) proved the second in Blood and did not try the first, which needs state a handler can reach and Blood has no mutable globals. The kernel documentation notes the mask path scales worse with many vCPUs. The choice is not yet recorded in an ADR.
 - Which host operations need a wrapper? INV-0005 tracks the answer per capability.
 
 <!--docz:open-questions:end-->
