@@ -12,6 +12,7 @@ this project adheres to [Semantic Versioning](https://semver.org/).
 - *(spikes)* Add P01 FFI shapes and P05 live KVM probe with evidence
 - *(spikes)* Add P02 UAPI layout comparison
 - *(spikes)* Add P03 mapping lifetime and P04 ownership spikes
+- *(spikes)* Add P04b ownership variants across packages
 
 ### Documentation
 
@@ -24,6 +25,7 @@ this project adheres to [Semantic Versioning](https://semver.org/).
 - Record the spike, ownership and package home decisions
 - Record P02, P03 and P04 results and update the tracker
 - *(design)* Move slot RAM ownership into the kvm VM owner
+- Record P04b and propose ADR-0001 for guest RAM ownership
 
 ### Miscellaneous Tasks
 
