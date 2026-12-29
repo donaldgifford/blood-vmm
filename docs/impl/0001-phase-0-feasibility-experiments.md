@@ -41,7 +41,7 @@ created: 2026-12-24
 
 Run twelve experiments, P00–P11, that show what Blood can do at the Linux and KVM boundary. Each result updates a capability in [INV-0005](../investigation/0005-classify-each-package-as-pure-blood-or-wrapped.md), which decides whether a package is pure Blood or needs a wrapper. The first integration target is a one-vCPU guest that writes a byte and halts.
 
-P00 to P05 have passed. Records are under [docs/evidence](../evidence/README.md), and each lists where the spike differs from its task below. The other six experiments are open. [INV-0001](../investigation/0001-prepare-blood-vmm-for-phase-0.md) and [INV-0003](../investigation/0003-measure-the-linux-x8664-kvm-abi.md) hold partial local observations.
+P00 to P05 and P04b have passed. Records are under [docs/evidence](../evidence/README.md), and each lists where the spike differs from its task below. The other six experiments are open. [INV-0001](../investigation/0001-prepare-blood-vmm-for-phase-0.md) and [INV-0003](../investigation/0003-measure-the-linux-x8664-kvm-abi.md) hold partial local observations.
 
 <!--docz:objective:end-->
 
@@ -126,6 +126,9 @@ These rules apply to every experiment:
   - Exercise descriptor zero, duplicate slot ID, overlapping regions, map failure, failed registration, failed deregistration, early return and repeated stop.
   - A failed removal must retain RAM until VM destruction is certain.
   - If callers can evade checks through ordinary public APIs, merge the affected owners before proceeding.
+- [x] **P04b • Ownership across packages**
+  - Added after P04 merged the VM and its RAM. Test whether borrowing can keep them in separate packages: a slot that borrows its RAM, RAM lent by its VM, a layer that owns the machine for one `provide`, and a worker thread that borrows guest memory.
+  - Cover a failed removal in each variant that separates the owners.
 
 <!--docz:tasks:end-->
 

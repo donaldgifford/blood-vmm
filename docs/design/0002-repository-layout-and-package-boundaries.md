@@ -140,7 +140,7 @@ blood-vmm/
 
 No lower-level package imports the composition library. A downstream application such as `blood-firecracker` consumes `blood-vmm` and lives outside this workspace.
 
-The `kvm` VM owner holds the `vmm_sys` mapping behind each slot, so the slot call and the owner of its RAM share a package. [P04](../evidence/p04.md) showed a lease held outside that package could be released through the wrong VM. DESIGN-0001 has the detail. Never export an unchecked safe-looking operation to preserve a directory boundary.
+The `kvm` VM owner holds the `vmm_sys` mapping behind each slot, so the slot call and the owner of its RAM share a package. [P04](../evidence/p04.md) showed a lease held outside that package could be released through the wrong VM. DESIGN-0001 has the detail. [ADR-0001](../adr/0001-tie-guest-ram-to-kvm-slots-with-borrowed-pins-inside-a-machine.md) proposes moving the RAM back out of `kvm` and is not yet accepted. Never export an unchecked safe-looking operation to preserve a directory boundary.
 
 ### Wrappers
 

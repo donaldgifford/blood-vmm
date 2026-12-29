@@ -32,15 +32,28 @@ Each pattern names the spike that proved it. Read the spike before copying the p
 | A fake host for tests | An ordinary `service` with a real layer and a fake layer. An `extern service` cannot be replaced | `spikes/p04` |
 | Fake state | `std.sync.Shared<std.sync.Mutex<T>>` in the layer, read and written with `Shared.with_mutex` | `spikes/p04` |
 
-Tried once in a scratch package, not yet in a spike:
+Borrowing across packages, all from `spikes/p04b`:
 
-- A `linear struct` with `view` fields keeps its sources alive and unmoved until it is consumed. Another package cannot release the source first. Such a struct cannot be stored beside the values it borrows, or returned from the function that owns them.
+| Need | Pattern |
+| --- | --- |
+| Tie one resource's life to another's | A `linear struct` with a `view` field. The source cannot be moved or released until the holder is consumed |
+| Give a linear value back on failure | Return `Result<T, Owner>` and `return .Err(move owner)` |
+| Allow an action only after another happened | A proof struct with a `priv` field that only the first action returns |
+| Hold a value and something that borrows it | A layer with `let` steps in order and a `defer` for each. A struct cannot |
+| Lend an owned value to another package | Return `view T` and let the other package wrap it in its own struct |
+| Lend to a worker thread | A plain struct inside the linear owner. A `fork` cannot borrow a `linear` value |
+| Stop a plain struct being copied out of its owner | An unused `priv seal: std.sync.Atomic<u8>` field. It blocks `.clone()` and `.to_owned()` and stays shareable |
+
+- A loan ends at the holder's last use, not at the end of the block. Make the holder linear if the loan must last until an explicit release.
+- A layer's operations cannot change plain layer state. Use `Shared<Mutex<T>>`.
+- A layer `defer` is one direct call that takes the state by `move`.
 
 ## Things that bite
 
 - A linear value must be consumed on every path, including a failed `assert`. Put the scenario in a helper with `defer` and assert on what it returns.
 - `try expr` wraps one failure type. With two, use `try { expr? } catch { A { .. } => .., B { .. } => .. }`.
 - A workspace member's `package.blood` may not set `toolchain`. It belongs in `workspace.blood`.
+- `region` is a keyword. Name the variable something else.
 - zsh: never name a shell variable `path`.
 
 ## Spikes

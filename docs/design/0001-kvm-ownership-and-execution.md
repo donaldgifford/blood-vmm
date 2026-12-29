@@ -128,6 +128,8 @@ The first plan gave `machine` a lease that tied a region to a slot. [P04](../evi
 
 P04 ran two packages against a fake host with made-up addresses. It did not build `vmm_sys`, `kvm` and `vm_memory`. P11 repeats the lifecycle on real KVM.
 
+This section is under review. [P04b](../evidence/p04b.md) showed that a borrowed value can tie RAM to a slot across packages, which P04 did not try. [ADR-0001](../adr/0001-tie-guest-ram-to-kvm-slots-with-borrowed-pins-inside-a-machine.md) proposes moving the RAM back out of `kvm` on that basis. Until it is accepted or rejected, the text above describes the interim choice.
+
 1. Allocate anonymous writable RAM and initialize the payload before running.
 2. Reserve a slot and move the mapping into the VM owner. Publish the slot only after the kernel accepts it. If the kernel refuses, release the mapping.
 3. While registered, prevent resize, release and unrestricted writable slices. Keep initial device access synchronous with the stopped vCPU.
@@ -263,7 +265,8 @@ There is nothing to migrate. Capabilities arrive in this order, each behind its 
 <!--docz:open-questions:start-->
 ## Open Questions
 
-- How does `vm_memory` reach the bytes of a mapping the `kvm` VM owner holds? `kvm` cannot depend on `vm_memory`. One option is that the VM lends a view of the mapping and `vm_memory` wraps the view. P04 did not test this.
+- Who owns guest RAM? P04b proved two answers. The VM can own it and lend a view that `vm_memory` wraps. Or `vm_memory` can own it and `kvm` can hold a pin that borrows it. ADR-0001 proposes the second.
+- Is the machine a layer? ADR-0001 proposes it. A layer can hold RAM, a VM and a pin together, which a struct cannot, but its region set is fixed for the life of a `provide`.
 - Can Blood keep a worker on one native thread while it blocks in `KVM_RUN`?
 - Which stop path is primary? The KVM API documents two. A handler can set `immediate_exit`. Or a signal can stay blocked in the thread and be unblocked only during `KVM_RUN` with `KVM_SET_SIGNAL_MASK`, which returns `EINTR` without delivering the signal. The second runs no Blood code in a handler. The kernel documentation notes it scales worse, which matters little for one vCPU. P08 should try both.
 - Which host operations need a wrapper? INV-0005 tracks the answer per capability.
