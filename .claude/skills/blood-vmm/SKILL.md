@@ -11,12 +11,15 @@ Each pattern names the spike that proved it. Read the spike before copying the p
 
 | Need | Pattern | Proven in |
 | --- | --- | --- |
-| A variadic C call such as `ioctl` | One binding per argument shape on the same symbol: none, `...arg: u64`, `...value: T`, `...mut value: T` | `spikes/p01` |
+| A variadic C call such as `ioctl` | One binding per argument shape on the same symbol: `...arg: u64`, `...value: T`, `...mut value: T` | `spikes/p01` |
+| A KVM request with no argument | `ioctl_word(fd, request, 0)`. KVM refuses `KVM_RUN`, `KVM_GET_API_VERSION` and others with `EINVAL` unless the third argument is zero, and a two-argument binding passes whatever the register held | `spikes/p07` |
 | errno | `fails { std.os.Errno }` on the binding. A second binding with no `fails` row returns the raw value | `spikes/p01`, `spikes/p03` |
 | A C struct | `@repr(C) @derive(Copy) pub struct`, padding written as fields | `spikes/p02` |
 | A C union | `@repr(C, union) struct`. Reaching a struct member needs `std.Unsafe` | `spikes/p02` |
 | Raw bytes of a mapping | `std.ffi.Ptr.from_raw<u8>(addr).read()`, `MutPtr.write`, under `std.Unsafe`, after a bounds check | `spikes/p03` |
 | A C string | `c"/dev/kvm"` | `spikes/p05` |
+| Memory the kernel writes | A service with `len`, `get` and `put`. A live layer does checked `Ptr` reads, a fixture layer holds a `Vec<u8>`. The reader never holds an address | `spikes/p06` |
+| A dependency that links C | `Dep { name: "x", allow_ffi: true }` in the package that depends on it | `spikes/p06` |
 
 - A package needs an `ffi` block in `package.blood` to use `std.Unsafe`, and must list every symbol. A missing grant passes `blood check` and is refused at `blood test`.
 - There is no offset query. Prove field positions by round trip against a C fixture built from the real headers.
@@ -51,6 +54,8 @@ Borrowing across packages, all from `spikes/p04b`:
 
 ## Things that bite
 
+- Another package cannot `match` on an enum that can hold a type with `priv` fields (`privacy_violation`). Export a function that takes it apart, such as `Step.split`.
+- A workspace member must be a real directory inside the workspace. `../other` and symlinks are refused. Spikes that share code share a workspace.
 - A linear value must be consumed on every path, including a failed `assert`. Put the scenario in a helper with `defer` and assert on what it returns.
 - `try expr` wraps one failure type. With two, use `try { expr? } catch { A { .. } => .., B { .. } => .. }`.
 - A workspace member's `package.blood` may not set `toolchain`. It belongs in `workspace.blood`.

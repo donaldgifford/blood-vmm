@@ -41,7 +41,7 @@ created: 2026-12-24
 
 Run twelve experiments, P00–P11, that show what Blood can do at the Linux and KVM boundary. Each result updates a capability in [INV-0005](../investigation/0005-classify-each-package-as-pure-blood-or-wrapped.md), which decides whether a package is pure Blood or needs a wrapper. The first integration target is a one-vCPU guest that writes a byte and halts.
 
-P00 to P05 and P04b have passed. Records are under [docs/evidence](../evidence/README.md), and each lists where the spike differs from its task below. The other six experiments are open. [INV-0001](../investigation/0001-prepare-blood-vmm-for-phase-0.md) and [INV-0003](../investigation/0003-measure-the-linux-x8664-kvm-abi.md) hold partial local observations.
+P00 to P07 and P04b have passed. Records are under [docs/evidence](../evidence/README.md), and each lists where the spike differs from its task below. The other four experiments are open. [INV-0001](../investigation/0001-prepare-blood-vmm-for-phase-0.md) and [INV-0003](../investigation/0003-measure-the-linux-x8664-kvm-abi.md) hold partial local observations.
 
 <!--docz:objective:end-->
 
@@ -159,13 +159,13 @@ These rules apply to every experiment:
   - Check a bad path, simulated access denial, a non-KVM descriptor and a synthetic wrong API version.
   - Compare capability values without converting counts to booleans. Verify close-on-exec and successful cleanup.
   - If C fails too, classify host readiness separately.
-- [ ] **P06 • Exit parser and response lifetime**
+- [x] **P06 • Exit parser and response lifetime**
   - Build byte fixtures for port output, repeated port input, MMIO read and write, halt, shutdown, fail-entry and unknown reason.
   - Accept a bounded view and produce owned event data or one pending reply token.
   - Truncate each fixture at field boundaries. Try invalid widths, counts beyond mapping capacity, offsets near the integer maximum and MMIO length nine.
   - Try wrong-sized replies, duplicate replies and a stale token after another run. Simulate an interrupted syscall with old exit bytes.
   - Start with synthetic normalized events before P02, then bind fixtures to verified offsets.
-- [ ] **P07 • First real guest**
+- [x] **P07 • First real guest**
   - Build an independent C reference and a Blood spike that calls libc directly. Use one vCPU, no in-kernel interrupt controller and a zeroed 64 KiB region at guest physical zero. Follow the same host configuration in both runners.
   - Check architecture requirements, including the Intel TSS reservation where applicable. Reserve the required three pages outside RAM with the supported setup ioctl.
   - Run this sequence:

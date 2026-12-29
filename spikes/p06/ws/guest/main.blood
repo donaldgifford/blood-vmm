@@ -1,0 +1,116 @@
+namespace guest
+
+// P07: the first real guest, calling libc directly. One vCPU, no in-kernel
+// interrupt controller, 64 KiB of zeroed RAM at guest physical zero.
+
+pub const RAM_LEN: u64 = 0x10000
+pub const ENTRY: u64 = 0x1000
+pub const TSS_ADDR: u64 = 0xFFFBD000
+pub const MAX_EXITS: u64 = 4
+
+/// The run page, read and written through checked offsets only.
+pub layer p06.Page.Live(addr: u64, size: u64): p06.Page needs { std.Unsafe } {
+    fn len() -> u64 { size }
+    fn get(at: u64) -> u8 fails { p06.OutOfRange } {
+        if at >= size { fail p06.OutOfRange { at } }
+        std.ffi.Ptr.from_raw<u8>(addr + at).read()
+    }
+    fn put(at: u64, value: u8) fails { p06.OutOfRange } {
+        if at >= size { fail p06.OutOfRange { at } }
+        std.ffi.MutPtr.from_raw<u8>(addr + at).write(value)
+    }
+}
+
+priv fn hex(bytes: Vec<u8>) -> str {
+    let out = ""
+    for b in bytes { out = "$out${b.to_u64()} " }
+    out.trim()
+}
+
+priv fn describe(e: p06.Event) -> str {
+    match e {
+        .IoOut { port, width, count, data } => "exit=io_out port=$port width=$width count=$count data=${hex(data)}"
+        .IoIn { port, width, count } => "exit=io_in port=$port width=$width count=$count"
+        .MmioWrite { addr, data } => "exit=mmio_write addr=$addr data=${hex(data)}"
+        .MmioRead { addr, len } => "exit=mmio_read addr=$addr len=$len"
+        .Halt => "exit=hlt"
+        .Shutdown => "exit=shutdown"
+        .FailEntry { reason, cpu } => "exit=fail_entry reason=$reason cpu=$cpu"
+        .Interrupted => "exit=interrupted"
+        .Unknown { reason } => "exit=unknown reason=$reason"
+    }
+}
+
+priv fn zero_fill(move r: p06.Reply) needs { p06.Page } fails { p06.OutOfRange } {
+    let fill: Vec<u8> = []
+    for _ in 0..r.size() { fill.push(0) }
+    match r.give(fill)? { .Ok(_) => (), .Err(again) => zero_fill(move again)? }
+}
+
+/// Runs the vCPU until it halts and returns one line per exit.
+priv fn run_loop(vcpu: i32) -> str needs { Sys, p06.Page } fails { std.os.Errno, p06.BadExit, p06.OutOfRange } {
+    let s = p06.Session.new()
+    defer { let _ = p06.Session.end(move s) }
+    let trace = ""
+    for _ in 0..MAX_EXITS {
+        let entry = try { let _ = Sys.ioctl_word(vcpu, KVM_RUN, 0)?; p06.Entry.Returned } catch {
+            std.os.Errno { code } => if code == EINTR { p06.Entry.Interrupted } else { fail std.os.Errno { code } }
+        }
+        let (event, owed) = s.next(entry)?.split()
+        if move owed is .Some(reply) { zero_fill(move reply)? }
+        trace = "$trace${describe(event)}\n"
+        if event is .IoOut { .. } { continue }
+        return trace
+    }
+    "${trace}exit=limit\n"
+}
+
+priv fn guest(payload: [u8]) -> str needs { Sys, std.Unsafe } fails { std.os.Errno, p06.BadExit, p06.OutOfRange } {
+    let kvm = Sys.open(c"/dev/kvm", O_RDWR + O_CLOEXEC)?
+    let api = Sys.ioctl_word(kvm, KVM_GET_API_VERSION, 0)?
+    let vm = Sys.ioctl_word(kvm, KVM_CREATE_VM, 0)?
+    let _ = Sys.ioctl_word(vm, KVM_SET_TSS_ADDR, TSS_ADDR)?
+
+    let ram = Sys.mmap(0, RAM_LEN, PROT_READ + PROT_WRITE, MAP_PRIVATE + MAP_ANONYMOUS, -1, 0)?.to_u64()
+    for i in 0..payload.len() { std.ffi.MutPtr.from_raw<u8>(ram + ENTRY + i).write(payload[i]) }
+    let slot = MemoryRegion { slot: 0, flags: 0, guest_phys_addr: 0, memory_size: RAM_LEN, userspace_addr: ram }
+    let _ = Sys.ioctl_region(vm, KVM_SET_USER_MEMORY_REGION, slot)?
+
+    let vcpu = Sys.ioctl_word(vm, KVM_CREATE_VCPU, 0)?
+    let run_len = Sys.ioctl_word(kvm, KVM_GET_VCPU_MMAP_SIZE, 0)?.to_u64()
+    let run = Sys.mmap(0, run_len, PROT_READ + PROT_WRITE, MAP_SHARED, vcpu, 0)?.to_u64()
+
+    let sregs = sregs_zero()
+    let _ = Sys.ioctl_sregs_out(vcpu, KVM_GET_SREGS, mut sregs)?
+    sregs.cs.base = 0
+    sregs.cs.selector = 0
+    let real_mode: u64 = if sregs.cr0 & 1 == 0 { 1 } else { 0 }
+    let _ = Sys.ioctl_sregs(vcpu, KVM_SET_SREGS, sregs)?
+    let _ = Sys.ioctl_regs(vcpu, KVM_SET_REGS, regs_at(ENTRY))?
+
+    let exits = provide { p06.Page.Live(run, run_len) } { run_loop(vcpu)? }
+
+    // DESIGN-0001 order: run mapping and vCPU, slot, VM, RAM, KVM.
+    let _ = Sys.munmap(run, run_len)?
+    let _ = Sys.close(vcpu)?
+    let gone = MemoryRegion { slot: 0, flags: 0, guest_phys_addr: 0, memory_size: 0, userspace_addr: 0 }
+    let _ = Sys.ioctl_region(vm, KVM_SET_USER_MEMORY_REGION, gone)?
+    let _ = Sys.close(vm)?
+    let _ = Sys.munmap(ram, RAM_LEN)?
+    let _ = Sys.close(kvm)?
+    "api=$api\nrun_len=$run_len\nreal_mode=$real_mode\n${exits}teardown=ok\n"
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio } {
+    // mov al, 0x42; out 0xe9, al; hlt
+    let payload: Vec<u8> = [0xB0, 0x42, 0xE6, 0xE9, 0xF4]
+    let text = provide { Sys, std.Unsafe } {
+        try { guest(payload)? } catch {
+            std.os.Errno { code } => "errno=$code\n"
+            p06.BadExit { why } => "bad_exit=$why\n"
+            p06.OutOfRange { at } => "out_of_range=$at\n"
+        }
+    }
+    let _ = try std.sys.Stdio.write_out(text)
+    if text.ends_with("teardown=ok\n") { 0 } else { 1 }
+}

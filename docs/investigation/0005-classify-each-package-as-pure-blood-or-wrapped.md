@@ -83,7 +83,7 @@ How to use it:
 | --- | --- |
 | Blood | 0.0.26 (9278c48e, store vintage 33f2e756). First run on 0.0.21 (ecd70744) |
 | Host | Linux 6.18.59 x86_64 |
-| Tracker state as of | 2026-12-29, P00 to P05 rerun on 0.0.26, P04b added |
+| Tracker state as of | 2026-12-29, P00 to P07 and P04b on 0.0.26 |
 
 Statuses apply to this compiler. A new compiler means a new pass over the table.
 
@@ -101,7 +101,7 @@ Statuses apply to this compiler. A new compiler means a new pass over the table.
 | C03 | C-compatible layouts: nested structures, unions, explicit padding | P02 | [P02](../evidence/p02.md) passed. Six KVM structures match the kernel headers in size, alignment and field position, with 26 constants. Unions are `@repr(C, union)` structs, and a structure member is reached under `std.Unsafe` | Pure | |
 | C04 | Owned OS mappings with stable addresses and raw access to mapped bytes | P03 | [P03](../evidence/p03.md) passed. A linear owner over `mmap` keeps its address through moves, and 1,000 cycles leave nothing mapped | Pure | |
 | C05 | Owned resources the compiler will not copy or release twice | P04, P11 | [P04](../evidence/p04.md) passed on a fake host. Ten misuse cases from a second package fail to compile. Eleven since 0.0.22, which also refuses reading a private field from outside. [P04b](../evidence/p04b.md) showed borrowing ties RAM to a slot across packages, with nineteen more refused cases. P11 repeats it on real KVM | Pure | |
-| C06 | Bounded parsing of kernel-written memory that survives optimization | P06, P07 | None | Unknown | |
+| C06 | Bounded parsing of kernel-written memory that survives optimization | P06, P07 | [P06](../evidence/p06.md) decodes exit records through a bounded page service, with six controls that fail when a check is removed. [P07](../evidence/p07.md) ran that parser over a real run page: two exits read from the same addresses decoded differently in the release profile, 100 runs out of 100. Input and MMIO exits are covered by fixtures only | Pure | |
 | C07 | A native thread with stable identity that can block in a syscall | P08 | In [P04b](../evidence/p04b.md) a pool task borrowed guest memory while its parent kept the owner. Thread identity and blocking are untested | Unknown | |
 | C08 | Signal delivery to a chosen thread, with a handler or a signal mask | P08 | The FFI guide says a `@c_fn` callback marked `signal_safe: true` can be a signal handler. Untested | Unknown | |
 | C09 | Atomic load and store with ordering on externally mapped memory | P09 | `std.rt.atomic_load_at` is rejected in an external package on 0.0.21 (INV-0002). Other public APIs are untested | Unknown | |
@@ -115,7 +115,7 @@ Five capabilities are settled and none needed a wrapper. Both caveats recorded o
 | --- | --- | --- | --- | --- | --- |
 | `vmm_sys` | vmm-sys-util | C02, C04, C05 | P01, P03, P04 | Pure | |
 | `kvm_bindings` | kvm-bindings | C03 | P02 | Pure | |
-| `kvm` | kvm-ioctls | C02, C03, C05, C06 | P05, P06, P07 | Unknown | |
+| `kvm` | kvm-ioctls | C02, C03, C05, C06 | P05, P06, P07 | Pure | [P07](../evidence/p07.md) ran a guest through libc with plain descriptors. The package itself is not built |
 | `vm_memory` | vm-memory | C04, C05. C09 for concurrent access | P03, P04, P09 | Unknown | |
 | `vm_device` | vm-device | None | Its own tests | Unknown | |
 | `machine` | none | C05, C07, C08 | P08, P11 | Unknown | |
@@ -134,8 +134,9 @@ All packages depend on C01. It is left out of the column to keep the rows readab
 
 - `vm_device`, `vm_allocator`, `vm_superio` and `linux_loader` need nothing from the host boundary. They are the likeliest pure Blood packages and need no Phase 0 result to start.
 - A package is marked Pure once every capability it lists is Pure. That is a statement about Blood, made before the package exists. Its own tests still have to pass.
-- `vmm_sys`, `kvm_bindings` and `virtio_bindings` have everything they need. `kvm` waits on C06. `vm_memory` waits on C09 only for concurrent access.
-- P05 already opens `/dev/kvm`, reads capabilities and creates a VM from pure Blood.
+- `vmm_sys`, `kvm_bindings`, `virtio_bindings` and `kvm` have everything they need. `vm_memory` waits on C09 only for concurrent access.
+- P07 runs a real-mode guest from pure Blood: it writes a byte to a port and halts, and the trace matches a C reference.
+- KVM requests that take no argument must still pass a zero. A two-argument `ioctl` binding fails or passes by chance. P07 found this and P05 was corrected.
 - C09 does not block the first guest. It blocks concurrent device access, so `virtio_queue` and `virtio_device` wait on it.
 - C08 affects only `machine`. A synchronous guest under an external watchdog works without it.
 
@@ -144,16 +145,16 @@ All packages depend on C01. It is left out of the column to keep the rows readab
 <!--docz:conclusion:start-->
 ## Conclusion
 
-**Answer:** Inconclusive so far. Three of fourteen packages are classified, all Pure.
+**Answer:** Inconclusive so far. Four of fourteen packages are classified, all Pure.
 
-Five of ten capabilities are Pure and none has needed a wrapper. This document concludes when each package in scope is Pure, Wrapper or Blocked with evidence, which is the success condition RFC-0001 sets.
+Six of ten capabilities are Pure and none has needed a wrapper. This document concludes when each package in scope is Pure, Wrapper or Blocked with evidence, which is the success condition RFC-0001 sets.
 
 <!--docz:conclusion:end-->
 
 <!--docz:recommendation:start-->
 ## Recommendation
 
-1. Run P06 and P07 next. They answer C06, the last thing `kvm` waits on, and P07 is the first real guest.
+1. Run P08 next. It answers C07 and C08, which `machine` needs to interrupt a guest that does not halt. Everything the single-vCPU path needs from Blood is now proven.
 2. Build `kvm`, `vm_memory` and `machine` to [ADR-0001](../adr/0001-tie-guest-ram-to-kvm-slots-with-borrowed-pins-inside-a-machine.md), accepted 2026-12-29. Guest RAM stays in `vm_memory`, a `kvm` pin borrows it, and the machine is a layer. The first real package work must exercise the chain from a region through a `vmm_sys` mapping to a pin, which P04b did with one stand-in type.
 3. Start `vm_device`, `vm_allocator` and `vm_superio` whenever convenient. They are independent of every open capability.
 4. Treat C09 as the first likely wrapper ADR. If P09 finds no public API with the required ordering, the choice is a wrapper or an upstream change.

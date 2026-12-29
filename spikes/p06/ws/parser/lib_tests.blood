@@ -1,0 +1,289 @@
+namespace p06
+
+priv const PAGE_LEN: u64 = 8192
+priv const DATA: u64 = 4096
+
+priv fn zeros(len: u64) -> Vec<u8> {
+    let v: Vec<u8> = []
+    for _ in 0..len { v.push(0) }
+    v
+}
+
+priv fn set(mut v: Vec<u8>, at: u64, bytes: u64, value: u64) {
+    for i in 0..bytes { v[at + i] = ((value >> (8 * i)) & 0xFF).to_u8() }
+}
+
+priv fn io_page(direction: u8, width: u8, port: u16, count: u32, at: u64) -> Vec<u8> {
+    let v = zeros(PAGE_LEN)
+    set(mut v, EXIT_REASON, 4, KVM_EXIT_IO.to_u64())
+    v[IO_DIRECTION] = direction
+    v[IO_SIZE] = width
+    set(mut v, IO_PORT, 2, port.to_u64())
+    set(mut v, IO_COUNT, 4, count.to_u64())
+    set(mut v, IO_DATA_OFFSET, 8, at)
+    v
+}
+
+priv fn mmio_page(addr: u64, len: u32, is_write: u8) -> Vec<u8> {
+    let v = zeros(PAGE_LEN)
+    set(mut v, EXIT_REASON, 4, KVM_EXIT_MMIO.to_u64())
+    set(mut v, MMIO_ADDR, 8, addr)
+    set(mut v, MMIO_LEN, 4, len.to_u64())
+    v[MMIO_IS_WRITE] = is_write
+    v
+}
+
+priv fn reason_page(reason: u32) -> Vec<u8> {
+    let v = zeros(PAGE_LEN)
+    set(mut v, EXIT_REASON, 4, reason.to_u64())
+    v
+}
+
+/// Parses one page that owes no reply.
+priv fn done(bytes: Vec<u8>) -> Event needs { Page, Fixture } fails { BadExit, OutOfRange } {
+    Fixture.load(bytes)
+    let s = Session.new()
+    defer { let _ = Session.end(move s) }
+    match s.next(.Returned)? {
+        .Done { event } => event
+        .Owed { event, reply } => { end(move reply)?; event }
+    }
+}
+
+/// Ends a reply with zeros of the right size.
+priv fn end(move r: Reply) needs { Page } fails { OutOfRange } {
+    let fill = zeros(r.size())
+    match r.give(fill)? { .Ok(_) => (), .Err(again) => end(move again)? }
+}
+
+priv fn why(bytes: Vec<u8>) -> Option<Why> needs { Page, Fixture } {
+    try { let _ = done(bytes)?; .None } catch { BadExit { why } => .Some(why), OutOfRange { .. } => .Some(Why.Range) }
+}
+
+test "port output carries its byte" {
+    provide { Page.Memory } {
+        let v = io_page(KVM_EXIT_IO_OUT, 1, 0xE9, 1, DATA)
+        v[DATA] = 0x42
+        assert done(v)? == Event.IoOut { port: 0xE9, width: 1, count: 1, data: [0x42] }
+        assert Fixture.writes() == 0
+    }
+}
+
+test "repeated wide output copies width times count bytes" {
+    provide { Page.Memory } {
+        let v = io_page(KVM_EXIT_IO_OUT, 2, 0x1F0, 3, DATA)
+        for i in 0..6 { v[DATA + i] = (i + 1).to_u8() }
+        assert done(v)? == Event.IoOut { port: 0x1F0, width: 2, count: 3, data: [1, 2, 3, 4, 5, 6] }
+    }
+}
+
+test "repeated port input is answered in the page" {
+    provide { Page.Memory } {
+        Fixture.load(io_page(KVM_EXIT_IO_IN, 1, 0x60, 4, DATA))
+        let s = Session.new()
+        defer { let _ = Session.end(move s) }
+        match s.next(.Returned)? {
+            .Done { .. } => assert false
+            .Owed { event, reply } => {
+                assert event == Event.IoIn { port: 0x60, width: 1, count: 4 }
+                assert reply.size() == 4
+                match reply.give([9, 8, 7, 6])? { .Ok(_) => (), .Err(back) => { end(move back)?; assert false } }
+            }
+        }
+        assert Page.get(DATA)? == 9 && Page.get(DATA + 3)? == 6 && Page.get(DATA + 4)? == 0
+        assert Fixture.writes() == 4
+    }
+}
+
+test "a wrong-sized reply writes nothing and comes back" {
+    provide { Page.Memory } {
+        Fixture.load(io_page(KVM_EXIT_IO_IN, 2, 0x60, 1, DATA))
+        let s = Session.new()
+        defer { let _ = Session.end(move s) }
+        match s.next(.Returned)? {
+            .Done { .. } => assert false
+            .Owed { reply, .. } => {
+                match reply.give([1])? {
+                    .Ok(_) => assert false
+                    .Err(back) => {
+                        assert Fixture.writes() == 0
+                        match back.give([1, 2, 3])? {
+                            .Ok(_) => assert false
+                            .Err(again) => {
+                                assert Fixture.writes() == 0
+                                match again.give([1, 2])? { .Ok(_) => (), .Err(last) => { end(move last)?; assert false } }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert Fixture.writes() == 2
+    }
+}
+
+test "MMIO write carries its bytes" {
+    provide { Page.Memory } {
+        let v = mmio_page(0xFEE00000, 4, 1)
+        for i in 0..8 { v[MMIO_DATA + i] = (0xA0 + i).to_u8() }
+        assert done(v)? == Event.MmioWrite { addr: 0xFEE00000, data: [0xA0, 0xA1, 0xA2, 0xA3] }
+    }
+}
+
+test "MMIO read is answered in the page" {
+    provide { Page.Memory } {
+        Fixture.load(mmio_page(0xD0000000, 8, 0))
+        let s = Session.new()
+        defer { let _ = Session.end(move s) }
+        match s.next(.Returned)? {
+            .Done { .. } => assert false
+            .Owed { event, reply } => {
+                assert event == Event.MmioRead { addr: 0xD0000000, len: 8 }
+                match reply.give([1, 2, 3, 4, 5, 6, 7, 8])? { .Ok(_) => (), .Err(back) => { end(move back)?; assert false } }
+            }
+        }
+        assert Page.get(MMIO_DATA)? == 1 && Page.get(MMIO_DATA + 7)? == 8
+        assert Fixture.writes() == 8
+    }
+}
+
+test "halt, shutdown, fail-entry and unknown" {
+    provide { Page.Memory } {
+        assert done(reason_page(KVM_EXIT_HLT))? == Event.Halt
+        assert done(reason_page(KVM_EXIT_SHUTDOWN))? == Event.Shutdown
+        assert done(reason_page(KVM_EXIT_INTR))? == Event.Interrupted
+        assert done(reason_page(0))? == Event.Unknown { reason: 0 }
+        assert done(reason_page(0xFFFFFFFF))? == Event.Unknown { reason: 0xFFFFFFFF }
+        let v = reason_page(KVM_EXIT_FAIL_ENTRY)
+        set(mut v, FAIL_REASON, 8, 0x8000000000000021)
+        set(mut v, FAIL_CPU, 4, 3)
+        assert done(v)? == Event.FailEntry { reason: 0x8000000000000021, cpu: 3 }
+    }
+}
+
+test "truncation at each field boundary" {
+    provide { Page.Memory } {
+        let io = io_page(KVM_EXIT_IO_OUT, 1, 0xE9, 1, DATA)
+        for cut in [0u64, 8, 11, 32, 33, 34, 36, 40, 47] {
+            assert why(io[0..cut].to_vec()) == .Some(Why.Truncated)
+        }
+        let mm = mmio_page(0x1000, 4, 1)
+        for cut in [32u64, 40, 48, 52] {
+            assert why(mm[0..cut].to_vec()) == .Some(Why.Truncated)
+        }
+        let fe = reason_page(KVM_EXIT_FAIL_ENTRY)
+        for cut in [32u64, 39, 40, 43] {
+            assert why(fe[0..cut].to_vec()) == .Some(Why.Truncated)
+        }
+        assert why(reason_page(KVM_EXIT_HLT)[0..12].to_vec()) == .None
+    }
+}
+
+test "invalid widths, directions and counts" {
+    provide { Page.Memory } {
+        for width in [0u8, 3, 5, 8, 255] {
+            assert why(io_page(KVM_EXIT_IO_OUT, width, 0xE9, 1, DATA)) == .Some(Why.Width)
+        }
+        assert why(io_page(2, 1, 0xE9, 1, DATA)) == .Some(Why.Direction)
+        assert why(io_page(255, 1, 0xE9, 1, DATA)) == .Some(Why.Direction)
+        assert why(io_page(KVM_EXIT_IO_OUT, 1, 0xE9, 0, DATA)) == .Some(Why.Count)
+    }
+}
+
+test "counts and offsets beyond the page" {
+    provide { Page.Memory } {
+        assert why(io_page(KVM_EXIT_IO_OUT, 1, 0xE9, 4096, DATA)) == .None
+        assert why(io_page(KVM_EXIT_IO_OUT, 1, 0xE9, 4097, DATA)) == .Some(Why.Range)
+        assert why(io_page(KVM_EXIT_IO_OUT, 4, 0xE9, 0xFFFFFFFF, DATA)) == .Some(Why.Range)
+        assert why(io_page(KVM_EXIT_IO_IN, 4, 0xE9, 1025, DATA)) == .Some(Why.Range)
+        assert why(io_page(KVM_EXIT_IO_OUT, 1, 0xE9, 1, PAGE_LEN)) == .Some(Why.Range)
+        assert why(io_page(KVM_EXIT_IO_OUT, 1, 0xE9, 1, PAGE_LEN - 1)) == .None
+        assert why(io_page(KVM_EXIT_IO_OUT, 1, 0xE9, 1, 0xFFFFFFFFFFFFFFFF)) == .Some(Why.Range)
+        assert why(io_page(KVM_EXIT_IO_OUT, 4, 0xE9, 1, 0xFFFFFFFFFFFFFFFD)) == .Some(Why.Range)
+        assert why(io_page(KVM_EXIT_IO_IN, 1, 0xE9, 1, 0)) == .Some(Why.Range)
+        assert why(io_page(KVM_EXIT_IO_IN, 1, 0xE9, 1, UNION_END - 1)) == .Some(Why.Range)
+        assert Fixture.writes() == 0
+    }
+}
+
+test "MMIO length zero and nine" {
+    provide { Page.Memory } {
+        assert why(mmio_page(0x1000, 0, 1)) == .Some(Why.MmioLen)
+        assert why(mmio_page(0x1000, 9, 1)) == .Some(Why.MmioLen)
+        assert why(mmio_page(0x1000, 9, 0)) == .Some(Why.MmioLen)
+        assert why(mmio_page(0x1000, 0xFFFFFFFF, 0)) == .Some(Why.MmioLen)
+        assert why(mmio_page(0x1000, 8, 1)) == .None
+    }
+}
+
+test "an interrupted run does not read the old exit" {
+    provide { Page.Memory } {
+        let v = io_page(KVM_EXIT_IO_OUT, 1, 0xE9, 1, DATA)
+        v[DATA] = 0x42
+        Fixture.load(v)
+        let s = Session.new()
+        defer { let _ = Session.end(move s) }
+        match s.next(.Returned)? { .Done { event } => assert event is .IoOut { .. }, .Owed { reply, .. } => end(move reply)? }
+        match s.next(.Interrupted)? { .Done { event } => assert event == Event.Interrupted, .Owed { reply, .. } => end(move reply)? }
+        assert s.runs() == 2
+    }
+}
+
+test "an interrupted run with a malformed old exit still succeeds" {
+    provide { Page.Memory } {
+        Fixture.load(io_page(KVM_EXIT_IO_OUT, 3, 0xE9, 1, DATA))
+        let s = Session.new()
+        defer { let _ = Session.end(move s) }
+        match s.next(.Interrupted)? { .Done { event } => assert event == Event.Interrupted, .Owed { reply, .. } => end(move reply)? }
+    }
+}
+
+test "a second exit is read after the reply is given" {
+    provide { Page.Memory } {
+        Fixture.load(io_page(KVM_EXIT_IO_IN, 1, 0x60, 1, DATA))
+        let s = Session.new()
+        defer { let _ = Session.end(move s) }
+        match s.next(.Returned)? { .Done { .. } => assert false, .Owed { reply, .. } => end(move reply)? }
+        Fixture.load(reason_page(KVM_EXIT_HLT))
+        match s.next(.Returned)? { .Done { event } => assert event == Event.Halt, .Owed { reply, .. } => end(move reply)? }
+        assert s.runs() == 2
+    }
+}
+
+test "records laid out by the kernel header parse to the same events" {
+    provide { Page.Memory, Oracle } {
+        assert done(real(0))? == Event.IoOut { port: 0xE9, width: 1, count: 1, data: [0x42] }
+        assert done(real(2))? == Event.MmioWrite { addr: 0xFEE000B0, data: [0x11, 0x22, 0x33, 0x44] }
+        assert done(real(4))? == Event.Halt
+        assert done(real(5))? == Event.Shutdown
+        assert done(real(6))? == Event.FailEntry { reason: 0x8000000000000021, cpu: 3 }
+        assert done(real(7))? == Event.Interrupted
+        assert Oracle.mmio_data_offset() == MMIO_DATA
+    }
+}
+
+test "replies land where the kernel header puts them" {
+    provide { Page.Memory, Oracle } {
+        Fixture.load(real(1))
+        let s = Session.new()
+        defer { let _ = Session.end(move s) }
+        match s.next(.Returned)? {
+            .Done { .. } => assert false
+            .Owed { event, reply } => {
+                assert event == Event.IoIn { port: 0x1F0, width: 2, count: 3 }
+                assert reply.size() == 6
+                end(move reply)?
+            }
+        }
+        Fixture.load(real(3))
+        match s.next(.Returned)? {
+            .Done { .. } => assert false
+            .Owed { event, reply } => {
+                assert event == Event.MmioRead { addr: 0xD0000000, len: 8 }
+                match reply.give([1, 2, 3, 4, 5, 6, 7, 8])? { .Ok(_) => (), .Err(back) => { end(move back)?; assert false } }
+            }
+        }
+        assert Page.get(Oracle.mmio_data_offset())? == 1
+        assert Page.get(Oracle.mmio_data_offset() + 7)? == 8
+    }
+}

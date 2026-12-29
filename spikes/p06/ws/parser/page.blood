@@ -1,0 +1,76 @@
+namespace p06
+
+/// A read outside the page.
+@derive(Copy, Eq, Show)
+pub struct OutOfRange { pub at: u64 }
+
+/// The vCPU run page as the parser sees it: a length and checked byte
+/// access. The parser never holds an address.
+pub service Page {
+    fn len() -> u64;
+    fn get(at: u64) -> u8 fails { OutOfRange };
+    fn put(at: u64, value: u8) fails { OutOfRange };
+}
+
+/// Test control over a fixture page.
+pub service Fixture {
+    fn load(bytes: Vec<u8>);
+    fn poke(at: u64, value: u8);
+    fn writes() -> u64;
+}
+
+priv struct Buf { data: Vec<u8>, writes: u64 }
+
+priv fn buf_new() -> std.sync.Shared<std.sync.Mutex<Buf>> {
+    std.sync.Shared.new_mutex<Buf>(Buf { data: [], writes: 0 })
+}
+
+priv fn buf_end(move b: std.sync.Shared<std.sync.Mutex<Buf>>) {
+    std.sync.Shared.release_mutex<Buf>(move b)
+}
+
+priv fn buf_get(mut b: Buf, at: u64) -> Option<u8> {
+    if at < b.data.len() { .Some(b.data[at]) } else { .None }
+}
+
+priv fn buf_put(mut b: Buf, at: u64, value: u8, count: bool) -> bool {
+    if at >= b.data.len() { return false }
+    b.data[at] = value
+    if count { b.writes = b.writes + 1 }
+    true
+}
+
+priv fn buf_load(mut b: Buf, bytes: Vec<u8>) {
+    b.data = bytes.clone()
+    b.writes = 0
+}
+
+priv fn buf_len(mut b: Buf) -> u64 { b.data.len() }
+
+priv fn buf_writes(mut b: Buf) -> u64 { b.writes }
+
+/// A page held in memory. `writes` counts bytes the parser wrote.
+pub layer Page.Memory: Page, Fixture {
+    let buf: std.sync.Shared<std.sync.Mutex<Buf>> = buf_new()
+    defer buf_end(move buf)
+    fn len() -> u64 {
+        std.sync.Shared.with_mutex<Buf, u64>(buf, { mut b: Buf => buf_len(mut b) })
+    }
+    fn get(at: u64) -> u8 fails { OutOfRange } {
+        let got = std.sync.Shared.with_mutex<Buf, Option<u8>>(buf, { mut b: Buf => buf_get(mut b, at) })
+        if got is .Some(v) { v } else { fail OutOfRange { at } }
+    }
+    fn put(at: u64, value: u8) fails { OutOfRange } {
+        let ok = std.sync.Shared.with_mutex<Buf, bool>(buf, { mut b: Buf => buf_put(mut b, at, value, true) })
+        if !ok { fail OutOfRange { at } }
+    }
+    fn load(bytes: Vec<u8>) {
+        std.sync.Shared.with_mutex<Buf, ()>(buf, { mut b: Buf => buf_load(mut b, bytes) })
+    }
+    fn poke(at: u64, value: u8) {
+        let _ = std.sync.Shared.with_mutex<Buf, bool>(buf, { mut b: Buf => buf_put(mut b, at, value, false) })
+    }
+    fn writes() -> u64 {
+        std.sync.Shared.with_mutex<Buf, u64>(buf, { mut b: Buf => buf_writes(mut b) })
+    }
+}

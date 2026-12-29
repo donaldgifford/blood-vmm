@@ -1,0 +1,9 @@
+Package {
+    name: "guest"
+    version: "0.1.0"
+    entry: "guest.main"
+    deps: [Dep { name: "p06", allow_ffi: true }]
+    ffi: Ffi {
+        symbols: ["open", "ioctl", "close", "mmap", "munmap"]
+    }
+}

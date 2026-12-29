@@ -1,0 +1,139 @@
+namespace guest
+
+// Layouts and request numbers verified against the kernel header by P02.
+
+pub const KVM_GET_API_VERSION: u64 = 0xAE00
+pub const KVM_CREATE_VM: u64 = 0xAE01
+pub const KVM_GET_VCPU_MMAP_SIZE: u64 = 0xAE04
+pub const KVM_CREATE_VCPU: u64 = 0xAE41
+pub const KVM_SET_USER_MEMORY_REGION: u64 = 0x4020AE46
+pub const KVM_SET_TSS_ADDR: u64 = 0xAE47
+pub const KVM_RUN: u64 = 0xAE80
+pub const KVM_SET_REGS: u64 = 0x4090AE82
+pub const KVM_GET_SREGS: u64 = 0x8138AE83
+pub const KVM_SET_SREGS: u64 = 0x4138AE84
+
+pub const O_RDWR: i32 = 2
+pub const O_CLOEXEC: i32 = 0x80000
+pub const PROT_READ: i32 = 1
+pub const PROT_WRITE: i32 = 2
+pub const MAP_SHARED: i32 = 1
+pub const MAP_PRIVATE: i32 = 2
+pub const MAP_ANONYMOUS: i32 = 0x20
+pub const EINTR: i32 = 4
+
+@repr(C) @derive(Copy)
+pub struct MemoryRegion {
+    slot: u32
+    flags: u32
+    guest_phys_addr: u64
+    memory_size: u64
+    userspace_addr: u64
+}
+
+@repr(C) @derive(Copy)
+pub struct Regs {
+    rax: u64
+    rbx: u64
+    rcx: u64
+    rdx: u64
+    rsi: u64
+    rdi: u64
+    rsp: u64
+    rbp: u64
+    r8: u64
+    r9: u64
+    r10: u64
+    r11: u64
+    r12: u64
+    r13: u64
+    r14: u64
+    r15: u64
+    rip: u64
+    rflags: u64
+}
+
+@repr(C) @derive(Copy)
+pub struct Segment {
+    base: u64
+    limit: u32
+    selector: u16
+    kind: u8
+    present: u8
+    dpl: u8
+    db: u8
+    s: u8
+    l: u8
+    g: u8
+    avl: u8
+    unusable: u8
+    padding: u8
+}
+
+@repr(C) @derive(Copy)
+pub struct DescriptorTable {
+    base: u64
+    limit: u16
+    padding: [u16; 3]
+}
+
+@repr(C) @derive(Copy)
+pub struct Sregs {
+    cs: Segment
+    ds: Segment
+    es: Segment
+    fs: Segment
+    gs: Segment
+    ss: Segment
+    tr: Segment
+    ldt: Segment
+    gdt: DescriptorTable
+    idt: DescriptorTable
+    cr0: u64
+    cr2: u64
+    cr3: u64
+    cr4: u64
+    cr8: u64
+    efer: u64
+    apic_base: u64
+    interrupt_bitmap: [u64; 4]
+}
+
+priv fn segment_zero() -> Segment {
+    Segment { base: 0, limit: 0, selector: 0, kind: 0, present: 0, dpl: 0, db: 0, s: 0, l: 0, g: 0, avl: 0, unusable: 0, padding: 0 }
+}
+
+priv fn table_zero() -> DescriptorTable { DescriptorTable { base: 0, limit: 0, padding: [0, 0, 0] } }
+
+pub fn sregs_zero() -> Sregs {
+    Sregs {
+        cs: segment_zero(), ds: segment_zero(), es: segment_zero(), fs: segment_zero(),
+        gs: segment_zero(), ss: segment_zero(), tr: segment_zero(), ldt: segment_zero(),
+        gdt: table_zero(), idt: table_zero(),
+        cr0: 0, cr2: 0, cr3: 0, cr4: 0, cr8: 0, efer: 0, apic_base: 0,
+        interrupt_bitmap: [0, 0, 0, 0],
+    }
+}
+
+pub fn regs_at(rip: u64) -> Regs {
+    Regs {
+        rax: 0, rbx: 0, rcx: 0, rdx: 0, rsi: 0, rdi: 0, rsp: 0, rbp: 0,
+        r8: 0, r9: 0, r10: 0, r11: 0, r12: 0, r13: 0, r14: 0, r15: 0,
+        rip, rflags: 2,
+    }
+}
+
+/// libc, one binding per argument shape. There is no two-argument `ioctl`
+/// binding: KVM refuses several requests unless the third argument is zero,
+/// and a variadic call that omits it passes whatever the register held.
+priv extern service Sys {
+    fn open(path: std.ffi.CStr, flags: i32) -> i32 fails { std.os.Errno } = "open";
+    fn close(fd: i32) -> i32 fails { std.os.Errno } = "close";
+    fn ioctl_word(fd: i32, request: u64, ...arg: u64) -> i32 fails { std.os.Errno } = "ioctl";
+    fn ioctl_region(fd: i32, request: u64, ...value: MemoryRegion) -> i32 fails { std.os.Errno } = "ioctl";
+    fn ioctl_regs(fd: i32, request: u64, ...value: Regs) -> i32 fails { std.os.Errno } = "ioctl";
+    fn ioctl_sregs(fd: i32, request: u64, ...value: Sregs) -> i32 fails { std.os.Errno } = "ioctl";
+    fn ioctl_sregs_out(fd: i32, request: u64, ...mut value: Sregs) -> i32 fails { std.os.Errno } = "ioctl";
+    fn mmap(addr: u64, len: u64, prot: i32, flags: i32, fd: i32, offset: i64) -> i64 fails { std.os.Errno } = "mmap";
+    fn munmap(addr: u64, len: u64) -> i32 fails { std.os.Errno } = "munmap";
+}

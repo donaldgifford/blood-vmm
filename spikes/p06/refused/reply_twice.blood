@@ -1,0 +1,12 @@
+
+pub fn refused() needs { Page } fails { BadExit, OutOfRange } {
+    let s = Session.new()
+    defer { let _ = Session.end(move s) }
+    match s.next(.Returned)? {
+        .Done { .. } => ()
+        .Owed { reply, .. } => {
+            let _ = reply.give([1])?
+            let _ = reply.give([1])?
+        }
+    }
+}

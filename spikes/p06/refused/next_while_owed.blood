@@ -1,0 +1,16 @@
+
+priv fn finish(move r: Reply) needs { Page } fails { OutOfRange } {
+    match r.give([0])? { .Ok(_) => (), .Err(again) => finish(move again)? }
+}
+
+pub fn refused() needs { Page } fails { BadExit, OutOfRange } {
+    let s = Session.new()
+    defer { let _ = Session.end(move s) }
+    match s.next(.Returned)? {
+        .Done { .. } => ()
+        .Owed { reply, .. } => {
+            match s.next(.Returned)? { .Done { .. } => (), .Owed { reply: later, .. } => finish(move later)? }
+            finish(move reply)?
+        }
+    }
+}
