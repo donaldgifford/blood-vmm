@@ -1,0 +1,7 @@
+
+priv struct Held { list: Vec<kvm.Pin> }
+
+pub fn refused() {
+    let held = std.sync.Shared.new_mutex<Held>(Held { list: [] })
+    std.sync.Shared.release_mutex<Held>(move held)
+}

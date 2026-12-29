@@ -55,3 +55,16 @@ test "C2: a layer holds RAM, a VM and a pin that borrows both" {
         assert kvm.Ledger.trace() == "set:0 delete:0 close:6 free:327680"
     }
 }
+
+test "E: slots plugged at run time over RAM reserved up front" {
+    provide { kvm.Ledger.Memory } {
+        provide { kvm.Hot.Live } {
+            assert kvm.Hot.plugged() == 0
+            kvm.Hot.plug(0)
+            kvm.Hot.plug(1)
+            assert kvm.Hot.plugged() == 2
+            assert kvm.Ledger.trace() == "set:0 set:1"
+        }
+        assert kvm.Ledger.trace() == "set:0 set:1 delete:0 delete:1 close:6 free:327680"
+    }
+}

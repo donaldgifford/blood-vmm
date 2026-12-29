@@ -71,6 +71,7 @@ All from [P04b](../evidence/p04b.md), three packages, Blood 0.0.26, development 
 | A layer can hold RAM, a VM and a pin that borrows both | The ledger reads `set:0 delete:0 close:6 free:327680` after the `provide` ends |
 | A struct cannot | `view_escapes` |
 | A worker thread can borrow a window | A forked task on `std.tasks.PoolTasks` reads through one. Freeing the mapping meanwhile is refused |
+| Slots can be plugged at run time over reserved RAM | Variant E. The ledger reads `set:0 set:1 delete:0 delete:1 close:6 free:327680`. Freeing the RAM while the reservation exists is refused |
 | The span cannot be copied out of its mapping | `.to_owned()` is refused with `not_copyable`. Without the seal field it is accepted |
 
 <!--docz:decision:end-->
@@ -93,7 +94,7 @@ All from [P04b](../evidence/p04b.md), three packages, Blood 0.0.26, development 
 <!--docz:negative:start-->
 ### Negative
 
-- The set of regions is fixed for the life of a `provide`. Adding RAM to a `Vec` that pins already borrow is refused. Memory hotplug needs a different shape.
+- The RAM is fixed for the life of a `provide`. Adding RAM to a `Vec` that pins already borrow is refused, and a list of pins cannot grow inside a layer. Slots can still change at run time inside RAM reserved up front: P04b variant E does this with one reservation type beside `Pin`, the way virtio-mem works. That type is not part of this decision and is built only if hotplug is wanted. Hotplug of RAM that was not reserved needs reference counting and is untested.
 - A layer's operations cannot change plain layer state. Mutable machine state has to sit in a `Shared<Mutex<T>>`, as the P04 fake host does.
 - The machine cannot be built in one function and returned to another. It exists only inside its `provide`.
 - The span's seal is a workaround. It uses an unused atomic field to make a type shareable between threads but not clonable. Blood has no marker for that.
@@ -117,7 +118,7 @@ All from [P04b](../evidence/p04b.md), three packages, Blood 0.0.26, development 
 - **The VM owns the RAM and lends views (P04b variant B).** It works: `vm_memory` wraps a lent view, and the guest cannot change or close while the view is in use. It handles failed removal without a proof value, and regions can be added once no view is live. It puts guest RAM inside `kvm`, and `vm_memory` then depends on a `kvm` type or a shared one. This is the fallback if the layer shape proves too rigid.
 - **A slot that borrows both its VM and its RAM (variant A1).** Simpler than a pin, but the VM cannot be closed while a slot exists, so a slot whose removal failed can never end.
 - **A lease value held by `machine` (the first plan).** P04 showed it could be released through the wrong VM.
-- **Reference counting with `Shared<T>`.** Moves the guarantee from compile time to a runtime count. Not tested here. It remains the likely answer for hotplug.
+- **Reference counting with `Shared<T>`.** Moves the guarantee from compile time to a runtime count. Not tested here. It remains the likely answer for hotplug of RAM that was not reserved up front.
 - **A C or Rust wrapper that owns the mapping and the registration.** Not needed. Nothing here is beyond pure Blood.
 
 <!--docz:alternatives:end-->

@@ -12,7 +12,7 @@
 set -euo pipefail
 
 readonly HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-readonly EXPECT="executed=7 passed=7 failed=0"
+readonly EXPECT="executed=8 passed=8 failed=0"
 
 # case:diagnostic
 readonly REFUSED=(
@@ -32,6 +32,9 @@ readonly REFUSED=(
   "d_fork_borrows_linear:worker_violation"
   "d_free_while_worker:live_view"
   "d_copy_span_out:not_copyable"
+  "e_free_while_reserved:live_view"
+  "e_forget_reservation:linear_not_consumed"
+  "e_pins_in_mutex:type_argument"
 )
 
 WORK="$(mktemp -d)"

@@ -1,0 +1,55 @@
+namespace kvm
+
+// Variant E: slots that come and go while the machine runs.
+//
+// A list of pins cannot sit in a layer's mutable state: that state needs a
+// mutex, and a value that holds a borrow cannot go in one. So one linear
+// reservation borrows the whole RAM range, and the slots inside it are kept
+// as numbers behind a mutex.
+
+priv struct Ids { list: Vec<u32> }
+
+pub linear struct Reserve { priv ram: view Ram, priv vm_fd: i32, priv ids: std.sync.Shared<std.sync.Mutex<Ids>> }
+
+pub fn Vm.reserve(vm: Vm, ram: Ram) -> Reserve from { ram } {
+    Reserve { ram, vm_fd: vm.fd, ids: std.sync.Shared.new_mutex<Ids>(Ids { list: [] }) }
+}
+
+priv fn ids_add(mut st: Ids, id: u32) { st.list.push(id) }
+priv fn ids_len(mut st: Ids) -> u64 { st.list.len() }
+priv fn ids_take(mut st: Ids) -> Vec<u32> { std.mem.replace(mut st.list, []) }
+
+pub fn Reserve.plug(r: Reserve, id: u32) needs { Ledger } {
+    Ledger.note("set", id.to_u64())
+    std.sync.Shared.with_mutex<Ids, ()>(r.ids, { mut st: Ids => ids_add(mut st, id) })
+}
+
+pub fn Reserve.plugged(r: Reserve) -> u64 {
+    std.sync.Shared.with_mutex<Ids, u64>(r.ids, { mut st: Ids => ids_len(mut st) })
+}
+
+pub fn Reserve.end(move r: Reserve, vm: Vm) needs { Ledger } {
+    let old = std.sync.Shared.with_mutex<Ids, Vec<u32>>(r.ids, { mut st: Ids => ids_take(mut st) })
+    let Reserve { ids, .. } = move r
+    std.sync.Shared.release_mutex<Ids>(move ids)
+    for id in old { Ledger.note("delete", id.to_u64()) }
+}
+
+/// A machine whose slots can be plugged while it runs.
+pub service Hot {
+    fn plug(id: u32);
+    fn plugged() -> u64;
+}
+
+priv fn reserve_end(move r: Reserve, vm: Vm) needs { Ledger } { Reserve.end(move r, vm) }
+
+pub layer Hot.Live: Hot needs { Ledger } {
+    let ram: Ram = ram_make()
+    defer ram_drop(move ram)
+    let vm: Vm = vm_make()
+    defer vm_drop(move vm)
+    let res: Reserve = Vm.reserve(vm, ram)
+    defer reserve_end(move res, vm)
+    fn plug(id: u32) { res.plug(id) }
+    fn plugged() -> u64 { res.plugged() }
+}

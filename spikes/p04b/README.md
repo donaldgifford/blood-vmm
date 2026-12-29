@@ -16,6 +16,7 @@ caller.
 | C | A layer, for one `provide` | Code underneath calls a service and never holds the guest |
 | C2 | A layer | The layer holds RAM, VM and a pin that borrows both |
 | D | The caller | A worker thread borrows a sealed span inside the mapping |
+| E | A layer | One reservation borrows the whole RAM range. Slots inside it are plugged while the machine runs |
 
 `refused/` holds one misuse per file. `run.sh` appends each to the `app`
 package and expects the diagnostic listed in the script.
