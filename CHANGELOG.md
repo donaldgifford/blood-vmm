@@ -13,6 +13,7 @@ this project adheres to [Semantic Versioning](https://semver.org/).
 - *(spikes)* Add P02 UAPI layout comparison
 - *(spikes)* Add P03 mapping lifetime and P04 ownership spikes
 - *(spikes)* Add P04b ownership variants across packages
+- *(spikes)* Add run-time slots over reserved RAM to P04b
 
 ### Documentation
 
