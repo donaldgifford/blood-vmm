@@ -1,0 +1,259 @@
+namespace p08
+
+// P08: a worker thread that owns a vCPU and blocks in KVM_RUN on a guest
+// that never halts, and a controller that stops it.
+//
+// The stop path uses no signal handler. SIGUSR1 stays blocked in every
+// thread. KVM_SET_SIGNAL_MASK unblocks it only inside KVM_RUN, which then
+// returns EINTR and leaves the signal pending. A signal sent before entry
+// is still pending at entry, so there is no entry race to guard.
+
+pub const TRIALS: u64 = 1002
+pub const RAM_LEN: u64 = 0x10000
+pub const LOOP_AT: u64 = 0x1000
+pub const IO_AT: u64 = 0x2000
+pub const TSS_ADDR: u64 = 0xFFFBD000
+
+pub const BEFORE: u64 = 0   // stop requested before the worker enters
+pub const RACE: u64 = 1     // stop requested around entry
+pub const DURING: u64 = 2   // stop requested while the guest runs
+pub const TWICE: u64 = 3    // two signals in succession
+pub const AFTER_IO: u64 = 4 // stop requested after an I/O exit
+pub const FLAG: u64 = 5     // immediate_exit set before entry, no signal
+pub const MODES: u64 = 6
+
+/// What one worker saw.
+@derive(Copy)
+pub struct Outcome {
+    errno: i32
+    tid_start: i32
+    tid_setup: i32
+    tid_entry: i32
+    tid_close: i32
+    stopped: bool
+    spurious: u64
+    drained: u64
+    returned_ns: u64
+    io_seen: bool
+    rip_before: u64
+    rip_after: u64
+}
+
+priv fn outcome_zero() -> Outcome {
+    Outcome { errno: 0, tid_start: 0, tid_setup: 0, tid_entry: 0, tid_close: 0, stopped: false, spurious: 0, drained: 0, returned_ns: 0, io_seen: false, rip_before: 0, rip_after: 0 }
+}
+
+priv fn wait_for(flag: std.sync.Atomic<u8>, value: u8) needs { Sys } {
+    while flag.load(.SeqCst) != value { let _ = Sys.usleep(20) }
+}
+
+/// Takes every pending SIGUSR1 and returns how many there were.
+priv fn drain() -> u64 needs { Sys } {
+    let n: u64 = 0
+    loop {
+        let got = try { Sys.sigtimedwait(sigset_usr1(), 0, TimeSpec { sec: 0, nsec: 0 })? } catch { std.os.Errno { .. } => -1 }
+        if got != SIGUSR1 { return n }
+        n = n + 1
+    }
+}
+
+priv fn rip(vcpu: i32) -> u64 needs { Sys } fails { std.os.Errno } {
+    let regs = regs_at(0)
+    let _ = Sys.ioctl_regs_out(vcpu, KVM_GET_REGS, mut regs)?
+    regs.rip
+}
+
+priv fn worker(
+    kvm: i32, ram: u64, run_len: u64, mode: u64,
+    tid: std.sync.Atomic<i32>, go: std.sync.Atomic<u8>, phase: std.sync.Atomic<u8>,
+    stop: std.sync.Atomic<u8>, sent: std.sync.Atomic<u8>,
+) -> Outcome needs { Sys, std.Unsafe } fails { std.os.Errno } {
+    let out = outcome_zero()
+    out.tid_start = Sys.gettid()
+    let _ = drain()
+
+    let vm = Sys.ioctl_word(kvm, KVM_CREATE_VM, 0)?
+    let _ = Sys.ioctl_word(vm, KVM_SET_TSS_ADDR, TSS_ADDR)?
+    let slot = MemoryRegion { slot: 0, flags: 0, guest_phys_addr: 0, memory_size: RAM_LEN, userspace_addr: ram }
+    let _ = Sys.ioctl_region(vm, KVM_SET_USER_MEMORY_REGION, slot)?
+    let vcpu = Sys.ioctl_word(vm, KVM_CREATE_VCPU, 0)?
+    let run = Sys.mmap(0, run_len, PROT_READ + PROT_WRITE, MAP_SHARED, vcpu, 0)?.to_u64()
+    let none = KvmSigMask { len: 8, sigset: [0, 0, 0, 0, 0, 0, 0, 0] }
+    let _ = Sys.ioctl_sigmask(vcpu, KVM_SET_SIGNAL_MASK, none)?
+    let sregs = sregs_zero()
+    let _ = Sys.ioctl_sregs_out(vcpu, KVM_GET_SREGS, mut sregs)?
+    sregs.cs.base = 0
+    sregs.cs.selector = 0
+    let _ = Sys.ioctl_sregs(vcpu, KVM_SET_SREGS, sregs)?
+    let _ = Sys.ioctl_regs(vcpu, KVM_SET_REGS, regs_at(if mode == AFTER_IO { IO_AT } else { LOOP_AT }))?
+    out.tid_setup = Sys.gettid()
+
+    tid.store(out.tid_start, .SeqCst)
+    wait_for(go, 1)
+    if mode == FLAG { std.ffi.MutPtr.from_raw<u8>(run + RUN_IMMEDIATE_EXIT).write(1) }
+
+    loop {
+        phase.store(1, .SeqCst)
+        out.tid_entry = Sys.gettid()
+        let code = try { let _ = Sys.ioctl_word(vcpu, KVM_RUN, 0)?; 0 } catch { std.os.Errno { code } => code }
+        if code == EINTR {
+            out.returned_ns = std.perf.now_ns()
+            if mode == FLAG || stop.load(.SeqCst) == 1 { out.stopped = true; break }
+            out.spurious = out.spurious + 1
+            continue
+        }
+        if code != 0 { out.errno = code; break }
+        let reason = std.ffi.Ptr.from_raw<u32>(run + RUN_EXIT_REASON).read()
+        if mode == AFTER_IO && reason == KVM_EXIT_IO && !out.io_seen {
+            // The output is not complete until KVM_RUN is entered again.
+            out.io_seen = true
+            out.rip_before = rip(vcpu)?
+            phase.store(2, .SeqCst)
+            wait_for(sent, 1)
+            continue
+        }
+        out.errno = -1 - reason.to_i32()
+        break
+    }
+
+    if mode == AFTER_IO { out.rip_after = rip(vcpu)? }
+    if mode == FLAG { std.ffi.MutPtr.from_raw<u8>(run + RUN_IMMEDIATE_EXIT).write(0) }
+    wait_for(sent, 1)
+    out.drained = drain()
+
+    let _ = Sys.munmap(run, run_len)?
+    let _ = Sys.close(vcpu)?
+    let gone = MemoryRegion { slot: 0, flags: 0, guest_phys_addr: 0, memory_size: 0, userspace_addr: 0 }
+    let _ = Sys.ioctl_region(vm, KVM_SET_USER_MEMORY_REGION, gone)?
+    let _ = Sys.close(vm)?
+    out.tid_close = Sys.gettid()
+    out
+}
+
+priv fn signal(pid: i32, target: i32) -> u64 needs { Sys } {
+    let at = std.perf.now_ns()
+    let _ = try Sys.tgkill(pid, target, SIGUSR1)
+    at
+}
+
+/// One trial. Returns the worker's outcome, when the stop was sent and when
+/// the worker was joined.
+priv fn trial(kvm: i32, ram: u64, run_len: u64, mode: u64, jitter: u64) -> (Outcome, u64, u64) needs { Sys, std.Unsafe, std.tasks.Tasks } {
+    let tid = std.sync.Atomic.new(0i32)
+    let go = std.sync.Atomic.new(0u8)
+    let phase = std.sync.Atomic.new(0u8)
+    let stop = std.sync.Atomic.new(0u8)
+    let sent = std.sync.Atomic.new(0u8)
+    let pid = Sys.getpid()
+    scope {
+        let t = fork {
+            try { worker(kvm, ram, run_len, mode, tid, go, phase, stop, sent)? } catch {
+                std.os.Errno { code } => { let o = outcome_zero(); o.errno = code; o }
+            }
+        }
+        while tid.load(.SeqCst) == 0 { let _ = Sys.usleep(20) }
+        let target = tid.load(.SeqCst)
+        let sent_at: u64 = 0
+        if mode == BEFORE {
+            stop.store(1, .SeqCst)
+            sent_at = signal(pid, target)
+            sent.store(1, .SeqCst)
+            go.store(1, .SeqCst)
+        } else if mode == RACE {
+            go.store(1, .SeqCst)
+            let spin: u64 = 0
+            for i in 0..jitter { spin = spin + i }
+            stop.store(1, .SeqCst)
+            sent_at = signal(pid, target) + (spin & 0)
+            sent.store(1, .SeqCst)
+        } else if mode == DURING || mode == TWICE {
+            go.store(1, .SeqCst)
+            wait_for(phase, 1)
+            let _ = Sys.usleep(100 + (jitter % 1900).to_u32())
+            stop.store(1, .SeqCst)
+            sent_at = signal(pid, target)
+            if mode == TWICE { let _ = signal(pid, target) }
+            sent.store(1, .SeqCst)
+        } else if mode == AFTER_IO {
+            go.store(1, .SeqCst)
+            wait_for(phase, 2)
+            stop.store(1, .SeqCst)
+            sent_at = signal(pid, target)
+            sent.store(1, .SeqCst)
+        } else {
+            sent_at = std.perf.now_ns()
+            sent.store(1, .SeqCst)
+            go.store(1, .SeqCst)
+        }
+        let out = t.join_ok()
+        (out, sent_at, std.perf.now_ns())
+    }
+}
+
+priv fn percentile(sorted: Vec<u64>, per_mille: u64) -> u64 {
+    if sorted.len() == 0 { return 0 }
+    sorted[(sorted.len() - 1) * per_mille / 1000]
+}
+
+priv fn campaign() -> str needs { Sys, std.Unsafe, std.tasks.Tasks } fails { std.os.Errno } {
+    let old = sigset_empty()
+    let _ = Sys.pthread_sigmask(SIG_BLOCK, sigset_usr1(), mut old)
+    let me = Sys.gettid()
+    let kvm = Sys.open(c"/dev/kvm", O_RDWR + O_CLOEXEC)?
+    let cap = Sys.ioctl_word(kvm, KVM_CHECK_EXTENSION, KVM_CAP_IMMEDIATE_EXIT)?
+    let run_len = Sys.ioctl_word(kvm, KVM_GET_VCPU_MMAP_SIZE, 0)?.to_u64()
+    let ram = Sys.mmap(0, RAM_LEN, PROT_READ + PROT_WRITE, MAP_PRIVATE + MAP_ANONYMOUS, -1, 0)?.to_u64()
+    // jmp $
+    let spin: Vec<u8> = [0xEB, 0xFE]
+    // mov al, 0x42; out 0xe9, al; jmp $
+    let io: Vec<u8> = [0xB0, 0x42, 0xE6, 0xE9, 0xEB, 0xFE]
+    for i in 0..spin.len() { std.ffi.MutPtr.from_raw<u8>(ram + LOOP_AT + i).write(spin[i]) }
+    for i in 0..io.len() { std.ffi.MutPtr.from_raw<u8>(ram + IO_AT + i).write(io[i]) }
+
+    let seed: u64 = 0x9E3779B97F4A7C15
+    let bad: u64 = 0
+    let first_bad = ""
+    let spurious: u64 = 0
+    let same_thread_as_controller: u64 = 0
+    let moved: u64 = 0
+    let stop_ns: Vec<u64> = []
+    let join_ns: Vec<u64> = []
+    let per_mode: Vec<u64> = [0, 0, 0, 0, 0, 0]
+    for n in 0..TRIALS {
+        seed = (seed ^ (seed << 13)) & 0xFFFFFFFFFFFFFFFF
+        seed = seed ^ (seed >> 7)
+        seed = (seed ^ (seed << 17)) & 0xFFFFFFFFFFFFFFFF
+        let mode = n % MODES
+        let (o, sent_at, joined_at) = trial(kvm, ram, run_len, mode, seed % 4000)
+        let want_drained: u64 = if mode == FLAG { 0 } else { 1 }
+        let io_ok = mode != AFTER_IO || (o.io_seen && o.rip_before == IO_AT + 2 && o.rip_after == IO_AT + 4)
+        let ids_ok = o.tid_start == o.tid_setup && o.tid_setup == o.tid_entry && o.tid_entry == o.tid_close
+        if !ids_ok { moved = moved + 1 }
+        if o.tid_start == me { same_thread_as_controller = same_thread_as_controller + 1 }
+        spurious = spurious + o.spurious
+        if o.errno != 0 || !o.stopped || o.drained != want_drained || !io_ok || !ids_ok || o.tid_start == me {
+            bad = bad + 1
+            if first_bad.len() == 0 {
+                first_bad = "first_bad=trial:$n mode:$mode errno:${o.errno} stopped:${o.stopped} drained:${o.drained} io_seen:${o.io_seen} rip:${o.rip_before}-${o.rip_after} tids:${o.tid_start},${o.tid_setup},${o.tid_entry},${o.tid_close} controller:$me\n"
+            }
+            continue
+        }
+        per_mode[mode] = per_mode[mode] + 1
+        join_ns.push(joined_at - sent_at)
+        if mode == DURING || mode == TWICE { stop_ns.push(o.returned_ns - sent_at) }
+    }
+    let _ = Sys.munmap(ram, RAM_LEN)?
+    let _ = Sys.close(kvm)?
+    let leftover = drain()
+    stop_ns.sort()
+    join_ns.sort()
+    "cap_immediate_exit=$cap\ntrials=$TRIALS\nbad=$bad\n${first_bad}before=${per_mode[0]} race=${per_mode[1]} during=${per_mode[2]} twice=${per_mode[3]} after_io=${per_mode[4]} flag=${per_mode[5]}\nworker_moved_threads=$moved\nworker_on_controller_thread=$same_thread_as_controller\nspurious_wakeups=$spurious\nleftover_signals=$leftover\nstop_us p50=${percentile(stop_ns, 500) / 1000} p99=${percentile(stop_ns, 990) / 1000} max=${percentile(stop_ns, 1000) / 1000}\njoin_us p50=${percentile(join_ns, 500) / 1000} p99=${percentile(join_ns, 990) / 1000} max=${percentile(join_ns, 1000) / 1000}\n"
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio } {
+    let text = provide { Sys, std.Unsafe, std.tasks.PoolTasks } {
+        try { campaign()? } catch { std.os.Errno { code } => "errno=$code\n" }
+    }
+    let _ = try std.sys.Stdio.write_out(text)
+    if text.contains("\nbad=0\n") { 0 } else { 1 }
+}
