@@ -1,7 +1,7 @@
 ---
 id: ADR-0001
 title: "Tie guest RAM to KVM slots with borrowed pins inside a machine layer"
-status: Proposed
+status: Accepted
 author: Donald Gifford
 created: 2026-12-29
 ---
@@ -31,7 +31,7 @@ created: 2026-12-29
 
 Guest RAM stays with the package that maps it. `kvm` exports a pin that borrows that RAM for as long as a slot is registered, and the compiler refuses to release the RAM while the pin exists. The `machine` is a layer that holds the RAM, the VM and the pins for the length of one `provide`.
 
-This is proposed, not accepted. It reverses the interim choice in DESIGN-0001, where the `kvm` VM owner held the mapping behind each slot.
+It replaces the interim choice from P04, where the `kvm` VM owner held the mapping behind each slot.
 
 <!--docz:summary:end-->
 
@@ -53,7 +53,7 @@ The first plan split the work the way rust-vmm does: `vmm_sys` maps, `vm_memory`
 
 1. **`vmm_sys` owns the mapping.** A linear `Mapping` holds a sealed `Span` with the address and length. Only `vmm_sys` can build either.
 2. **`vm_memory` owns guest RAM.** A region is a mapping plus guest addressing. It lends windows over the span for checked access. It does not depend on `kvm`.
-3. **`kvm` exports a pin.** Installing a slot returns a linear `Pin` that borrows the RAM. The RAM cannot be moved or released while the pin exists.
+3. **`kvm` exports a pin.** Installing a slot returns a linear `Pin` that borrows the RAM. It names the `vmm_sys` mapping type, so `kvm` does not depend on `vm_memory`. The RAM cannot be moved or released while the pin exists.
 4. **Removal can fail without losing safety.** `Pin.remove` borrows the VM and gives the pin back when the kernel refuses. A pin that came back can end only through `Pin.discard`, which needs a proof value that only `Vm.close` produces. So the RAM outlives the VM whenever a removal failed.
 5. **`machine` is a layer.** It declares the RAM, then the VM, then the pins. A layer releases its state in reverse order: slots, VM, RAM. Code under the `provide` calls the machine's service and never holds an owner.
 6. **Workers borrow a window.** A worker thread cannot borrow a linear value. It can borrow a window over the span, and the compiler keeps the mapping alive until the worker is joined.
@@ -106,7 +106,7 @@ All from [P04b](../evidence/p04b.md), three packages, Blood 0.0.26, development 
 ### Neutral
 
 - The host service from P04, with its key and its fake layer, is unchanged.
-- DESIGN-0001 and DESIGN-0002 need their memory ownership sections rewritten once this is accepted.
+- DESIGN-0001 and DESIGN-0002 describe this ownership as of acceptance.
 - P04b used stand-ins: no memory was mapped and no KVM call was made. P11 must repeat the lifecycle on real KVM, and P08 must show a vCPU worker blocking in `KVM_RUN` while holding a window.
 
 <!--docz:neutral:end-->

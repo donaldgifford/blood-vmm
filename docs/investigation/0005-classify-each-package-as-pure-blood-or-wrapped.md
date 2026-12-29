@@ -154,9 +154,9 @@ Five of ten capabilities are Pure and none has needed a wrapper. This document c
 ## Recommendation
 
 1. Run P06 and P07 next. They answer C06, the last thing `kvm` waits on, and P07 is the first real guest.
-2. Decide [ADR-0001](../adr/0001-tie-guest-ram-to-kvm-slots-with-borrowed-pins-inside-a-machine.md) before building `kvm`, `vm_memory` or `machine`. It proposes that guest RAM stays outside `kvm`, tied to its slot by a borrowed pin, with the machine as a layer. P04b proved that shape and the alternative where the VM owns the RAM and lends views.
+2. Build `kvm`, `vm_memory` and `machine` to [ADR-0001](../adr/0001-tie-guest-ram-to-kvm-slots-with-borrowed-pins-inside-a-machine.md), accepted 2026-12-29. Guest RAM stays in `vm_memory`, a `kvm` pin borrows it, and the machine is a layer. The first real package work must exercise the chain from a region through a `vmm_sys` mapping to a pin, which P04b did with one stand-in type.
 3. Start `vm_device`, `vm_allocator` and `vm_superio` whenever convenient. They are independent of every open capability.
-4. Treat C09 as the first likely ADR. If P09 finds no public API with the required ordering, the choice is a wrapper or an upstream change.
+4. Treat C09 as the first likely wrapper ADR. If P09 finds no public API with the required ordering, the choice is a wrapper or an upstream change.
 5. Group the design and implementation work by status once rows settle. Pure packages can share one plan. A package with a wrapper gets its ADR first.
 
 <!--docz:recommendation:end-->
