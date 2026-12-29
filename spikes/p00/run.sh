@@ -100,15 +100,15 @@ negative_controls() {
   (cd "${ws}" && blood --db "${WORK}/dbn2" test > /dev/null 2>&1) || rc=$?
   expect "failing assertion fails test" "nonzero" "$([[ ${rc} -ne 0 ]] && echo nonzero || echo zero)"
 
-  # An undeclared use of a workspace member. The compiler accepts it, so
-  # depcheck has to reject it.
+  # An undeclared use of a workspace member. Blood 0.0.21 accepted it. Since
+  # 0.0.26 the compiler refuses it, and depcheck still rejects it.
   ws="${WORK}/neg-undeclared"
   cp -r "${HERE}/ws" "${ws}"
   sed -i '/deps: \[Dep { name: "helper" }\]/d' "${ws}/app/package.blood"
   : > "${ws}/allowed-deps.txt"
   rc=0
   (cd "${ws}" && blood --db "${WORK}/dbn3" check > /dev/null 2>&1) || rc=$?
-  note "  info  undeclared dependency: blood check exit ${rc} (0 means the compiler does not enforce it)"
+  expect "undeclared dependency fails check" "nonzero" "$([[ ${rc} -ne 0 ]] && echo nonzero || echo zero)"
   rc=0
   "${ROOT}/tools/depcheck/depcheck.sh" "${ws}" "${ws}/allowed-deps.txt" "${WORK}/dbn3" > /dev/null 2>&1 || rc=$?
   expect "undeclared dependency fails depcheck" "nonzero" "$([[ ${rc} -ne 0 ]] && echo nonzero || echo zero)"

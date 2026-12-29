@@ -1,6 +1,6 @@
 # P04 • Descriptor and slot ownership
 
-Run `./run.sh`. It needs `blood` 0.0.21 and `jq`. It makes no system calls.
+Run `./run.sh`. It needs `blood` 0.0.26 and `jq`. It makes no system calls.
 
 `ws/` is a two-package workspace. `owner` holds the owners and a fake host.
 `client` is a caller in another package, which is where misuse has to be
@@ -19,10 +19,9 @@ registration, failed removal, early return, removal through the wrong VM,
 double removal, repeated stop and 100 lifecycles.
 
 `refused/` holds one misuse per file. `run.sh` appends each to the client
-tests and expects the diagnostic listed in the script. One file ends in
-`_ACCEPTED`: another package can read a private field in Blood 0.0.21, so a
-caller can learn a descriptor number. It cannot use the number through
-`owner`.
+tests and expects the diagnostic listed in the script. Reading a private
+field from another package was accepted on Blood 0.0.21 and is refused since
+0.0.22.
 
 Two owner bugs are planted to show the ledger catches them: a leak after a
 failed registration, and an unmap under a slot that is still live.

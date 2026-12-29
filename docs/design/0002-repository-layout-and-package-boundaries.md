@@ -195,7 +195,7 @@ No existing interface changes. This design constrains which package may import w
 
 External contributions can run the ordinary lane. Run reviewed revisions on a disposable KVM worker with access to the device and no deployment credentials. Print skipped hardware tests explicitly. A required hardware job fails on a missing device. Preserve machine-readable summaries and bounded logs. Avoid guest RAM dumps by default.
 
-Blood 0.0.21 accepts a use of any workspace member whether or not it is declared, so the compiler does not enforce the dependency table. `tools/depcheck/depcheck.sh` does. It reads the real package dependencies from `blood map --deps` and fails on any pair the allowlist lacks. P00 proves it rejects an undeclared use.
+Since Blood 0.0.26 the compiler refuses a use of a workspace member the manifest does not declare. It does not know which dependencies this design allows. `tools/depcheck/depcheck.sh` does. It reads the real package dependencies from `blood map --deps` and fails on any pair the allowlist lacks. P00 proves both checks reject an undeclared use.
 
 Dependency checks cover three cases:
 

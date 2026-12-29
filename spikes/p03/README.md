@@ -1,6 +1,6 @@
 # P03 • Mapping lifetime and address stability
 
-Run `./run.sh`. It needs `blood` 0.0.21.
+Run `./run.sh`. It needs `blood` 0.0.26.
 
 `lib.blood` defines `Mapping`, a linear owner of an `mmap` range with private
 fields. It covers the two shapes the VMM needs: private anonymous memory for

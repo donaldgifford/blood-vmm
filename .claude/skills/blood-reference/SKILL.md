@@ -13,9 +13,10 @@ The docs live in `docs/blood/VERSION/`, one directory per toolchain version. The
 
 | Question | File under `docs/blood/VERSION/` |
 | --- | --- |
-| How should this be written, named or laid out? | `docs/blood-style.md` |
-| Who can see or build what: `pub`, `priv`, fields, tests | `docs/blood-style.md`, section "Visibility" |
-| Which verb, suffix or error name? | `docs/lexicon.md` |
+| How should this be written, named or laid out? | `docs/style.md` |
+| Who can see or build what: `pub`, `priv`, fields, tests | `docs/style.md`, section "Visibility" |
+| Which verb, suffix or error name? | `docs/style.md`, sections "Operation vocabulary" and "Nouns and suffixes" |
+| Which rules does upstream treat as invariants? | `docs/invariants.md` |
 | What can a view do, and where can it be kept? | `docs/features/ownership-spec.md` |
 | What does Blood pick by default, and what may a package do (`caps`, `allow_ffi`, `Grant`)? | `docs/blood-defaults.md` |
 | What broke or changed in this release? | `UPGRADE.md`, then `api-diff.txt` |
@@ -25,7 +26,8 @@ The docs live in `docs/blood/VERSION/`, one directory per toolchain version. The
 ## Version differences
 
 - `api-diff.txt` lists every removed, changed and added public signature against the previous release. Search it for the symbol before assuming an API exists.
-- To compare two versions, fetch both and diff the files: `diff docs/blood/0.0.21/docs/blood-style.md docs/blood/0.0.22/docs/blood-style.md`.
+- To compare two versions, fetch both and diff the files: `diff docs/blood/0.0.25/docs/style.md docs/blood/0.0.26/docs/style.md`.
+- Upstream moves files between releases. Up to 0.0.22 the style guide was `docs/blood-style.md` and naming was `docs/lexicon.md`. If a path in the table is missing, list `docs/blood/VERSION/docs/`.
 - Some rules in the style guide are marked planned or target. They are not in the compiler yet. Test before relying on one.
 
 ## Rules

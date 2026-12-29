@@ -81,9 +81,9 @@ How to use it:
 
 | Component | Version / Value |
 | --- | --- |
-| Blood | 0.0.21 (ecd70744, store vintage 84dcf744) |
+| Blood | 0.0.26 (9278c48e, store vintage 33f2e756). First run on 0.0.21 (ecd70744) |
 | Host | Linux 6.18.59 x86_64 |
-| Tracker state as of | 2026-12-24, after P00 to P05 |
+| Tracker state as of | 2026-12-29, P00 to P05 rerun on 0.0.26 |
 
 Statuses apply to this compiler. A new compiler means a new pass over the table.
 
@@ -96,18 +96,18 @@ Statuses apply to this compiler. A new compiler means a new pass over the table.
 
 | ID | Capability | Answered by | Evidence so far | Status | ADR |
 | --- | --- | --- | --- | --- | --- |
-| C01 | Multi-package workspace with enforced dependencies | P00 | [P00](../evidence/p00.md) passed. Two clean builds agree in both profiles. The compiler accepts an undeclared use of a workspace member, so `tools/depcheck` enforces the table | Pure | |
+| C01 | Multi-package workspace with enforced dependencies | P00 | [P00](../evidence/p00.md) passed. Two clean builds agree in both profiles. The compiler refuses an undeclared use of a workspace member since 0.0.26. `tools/depcheck` enforces which dependencies the design allows | Pure | |
 | C02 | FFI call shapes for `ioctl`: no argument, scalar, const pointer, writable pointer, with errno | P01 | [P01](../evidence/p01.md) passed all four shapes and errno in both profiles. [P05](../evidence/p05.md) used them on `/dev/kvm` and matched C | Pure | |
 | C03 | C-compatible layouts: nested structures, unions, explicit padding | P02 | [P02](../evidence/p02.md) passed. Six KVM structures match the kernel headers in size, alignment and field position, with 26 constants. Unions are `@repr(C, union)` structs, and a structure member is reached under `std.Unsafe` | Pure | |
 | C04 | Owned OS mappings with stable addresses and raw access to mapped bytes | P03 | [P03](../evidence/p03.md) passed. A linear owner over `mmap` keeps its address through moves, and 1,000 cycles leave nothing mapped | Pure | |
-| C05 | Owned resources the compiler will not copy or release twice | P04, P11 | [P04](../evidence/p04.md) passed on a fake host. Ten misuse cases from a second package fail to compile. A private field can still be read from outside. P11 repeats it on real KVM | Pure | |
+| C05 | Owned resources the compiler will not copy or release twice | P04, P11 | [P04](../evidence/p04.md) passed on a fake host. Ten misuse cases from a second package fail to compile. Eleven since 0.0.22, which also refuses reading a private field from outside. P11 repeats it on real KVM | Pure | |
 | C06 | Bounded parsing of kernel-written memory that survives optimization | P06, P07 | None | Unknown | |
 | C07 | A native thread with stable identity that can block in a syscall | P08 | None | Unknown | |
 | C08 | Signal delivery to a chosen thread, with a handler or a signal mask | P08 | The FFI guide says a `@c_fn` callback marked `signal_safe: true` can be a signal handler. Untested | Unknown | |
 | C09 | Atomic load and store with ordering on externally mapped memory | P09 | `std.rt.atomic_load_at` is rejected in an external package on 0.0.21 (INV-0002). Other public APIs are untested | Unknown | |
 | C10 | epoll, eventfd and timerfd | P10 | Declarations exist in `std/os/poll.blood` | Unknown | |
 
-Five capabilities are settled and none needed a wrapper. C01 and C05 each carry a caveat. For C01 a repository check stands in for compiler enforcement. For C05 a private field is readable from another package, so the host service takes a key that only its package can build. C09 still carries the only evidence that points toward a gap.
+Five capabilities are settled and none needed a wrapper. Both caveats recorded on 0.0.21 are gone on 0.0.26: the compiler now refuses an undeclared dependency, and another package can no longer read a private field. The host service still takes a key that only its package can build, because a public service's operations are callable from outside. C09 still carries the only evidence that points toward a gap, and it has not been retried since 0.0.21.
 
 ### Packages
 

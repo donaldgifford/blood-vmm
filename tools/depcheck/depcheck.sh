@@ -3,9 +3,9 @@
 # Fail when a Blood workspace package uses another package that the allowlist
 # does not permit.
 #
-# `blood check` accepts a call into any workspace member, declared or not
-# (P00, Blood 0.0.21). This script is the enforcement for the dependency table
-# in DESIGN-0002 until the compiler provides one.
+# Blood refuses a call into a package the manifest does not declare (since
+# 0.0.26; 0.0.21 accepted it). It does not know which dependencies the design
+# allows. This script enforces the dependency table in DESIGN-0002.
 #
 # Usage: depcheck.sh WORKSPACE_DIR ALLOWLIST [BLOOD_DB_DIR]
 #   ALLOWLIST holds one "from to" pair per line. Blank lines and # comments

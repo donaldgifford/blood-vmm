@@ -23,7 +23,7 @@ just test                    # every spike under spikes/
 just check                   # all of the above, before a commit
 ```
 
-- Always pass `--db` with a scratch directory, so no `.blood/` store lands beside sources.
+- Always pass `--db` with a scratch directory, so a run does not share state with the user-wide cache.
 - `blood lint` fails on warnings and prints advice. Fix warnings. Read advice and decide.
 - CI runs `just lint` only. It has no Blood toolchain, so `just blood` and `just test` are local gates.
 - After commits, regenerate the changelog in its own `chore(changelog): ...` commit with `mise exec -- git-cliff -o CHANGELOG.md`.
@@ -43,6 +43,6 @@ Blood is pre-alpha and breaks between releases with no compatibility layer.
 - **Visibility is always written.** `pub` on exports, `priv` on everything else. A bare item is public today.
 - **Evidence before status.** A capability or package is Pure only with a linked record under `docs/evidence/`. Say what a spike did not cover.
 - **Spikes stay.** They are rerun on every toolchain upgrade.
-- **Dependencies are checked by `tools/depcheck`.** The compiler accepts an undeclared use of a workspace member.
+- **Dependencies are checked twice.** The compiler refuses a dependency the manifest does not declare. `tools/depcheck` refuses one the design does not allow.
 - **FFI packages are trusted code.** `std.Unsafe` needs an `ffi` block. Keep `extern service` declarations private and list every symbol.
 - **Shell for repo tooling.** Upstream writes its tooling in Blood. Here a spike's runner must not depend on what it tests, so `run.sh` and `tools/` stay shell for Phase 0.
