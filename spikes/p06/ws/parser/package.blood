@@ -1,0 +1,8 @@
+Package {
+    name: "p06"
+    version: "0.1.0"
+    ffi: Ffi {
+        symbols: ["p06_*"]
+        linux: Link { c_sources: ["fixture.c"] }
+    }
+}

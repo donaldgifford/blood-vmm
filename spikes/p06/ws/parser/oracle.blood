@@ -1,0 +1,15 @@
+namespace p06
+
+/// Exit records built by C from the kernel header. Used only by tests.
+priv extern service Oracle {
+    fn fill(kind: u32, mut out: [u8]) -> u64 = "p06_fill";
+    fn mmio_data_offset() -> u64 = "p06_mmio_data_offset";
+}
+
+priv fn real(kind: u32) -> Vec<u8> needs { Oracle } {
+    let v: Vec<u8> = []
+    for _ in 0..8192 { v.push(0) }
+    let size = Oracle.fill(kind, mut v)
+    assert size > 0
+    v
+}

@@ -14,10 +14,11 @@ pub const O_CLOEXEC: i32 = 0x80000
 pub const F_GETFD: i32 = 1
 pub const FD_CLOEXEC: i32 = 1
 
-/// libc calls for the KVM control path, one binding per argument shape.
+/// libc calls for the KVM control path. Requests with no argument still pass
+/// an explicit zero: KVM refuses them otherwise, and a two-argument variadic
+/// call passes whatever the register held.
 pub extern service Sys {
     fn open(path: std.ffi.CStr, flags: i32) -> i32 fails { std.os.Errno } = "open";
-    fn ioctl_none(fd: i32, request: u64) -> i32 fails { std.os.Errno } = "ioctl";
     fn ioctl_word(fd: i32, request: u64, ...arg: u64) -> i32 fails { std.os.Errno } = "ioctl";
     fn fcntl_get(fd: i32, cmd: i32) -> i32 fails { std.os.Errno } = "fcntl";
     fn close(fd: i32) -> i32 fails { std.os.Errno } = "close";
@@ -37,11 +38,11 @@ pub struct Probe {
 
 pub fn probe() -> Probe needs { Sys } fails { std.os.Errno } {
     let kvm = Sys.open(c"/dev/kvm", O_RDWR + O_CLOEXEC)?
-    let api = Sys.ioctl_none(kvm, KVM_GET_API_VERSION)?
+    let api = Sys.ioctl_word(kvm, KVM_GET_API_VERSION, 0)?
     let user_memory = Sys.ioctl_word(kvm, KVM_CHECK_EXTENSION, KVM_CAP_USER_MEMORY)?
     let immediate_exit = Sys.ioctl_word(kvm, KVM_CHECK_EXTENSION, KVM_CAP_IMMEDIATE_EXIT)?
     let nr_vcpus = Sys.ioctl_word(kvm, KVM_CHECK_EXTENSION, KVM_CAP_NR_VCPUS)?
-    let run_size = Sys.ioctl_none(kvm, KVM_GET_VCPU_MMAP_SIZE)?
+    let run_size = Sys.ioctl_word(kvm, KVM_GET_VCPU_MMAP_SIZE, 0)?
     let cloexec = Sys.fcntl_get(kvm, F_GETFD)? == FD_CLOEXEC
     let vm = Sys.ioctl_word(kvm, KVM_CREATE_VM, 0)?
     let distinct = vm > 2 && vm != kvm
@@ -66,7 +67,7 @@ priv fn errno_missing_path() -> i32 needs { Sys } {
 /// errno from a KVM request on a descriptor that is not KVM.
 priv fn errno_not_kvm() -> i32 needs { Sys } fails { std.os.Errno } {
     let fd = Sys.open(c"/dev/null", O_RDWR + O_CLOEXEC)?
-    let code = try { Sys.ioctl_none(fd, KVM_GET_API_VERSION)?; 0 } catch { std.os.Errno { code } => code }
+    let code = try { Sys.ioctl_word(fd, KVM_GET_API_VERSION, 0)?; 0 } catch { std.os.Errno { code } => code }
     Sys.close(fd)?
     code
 }

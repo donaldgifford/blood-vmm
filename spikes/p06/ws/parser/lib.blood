@@ -1,0 +1,165 @@
+namespace p06
+
+// Offsets in `struct kvm_run`, verified against the kernel header by P02.
+pub const EXIT_REASON: u64 = 8
+pub const UNION: u64 = 32
+pub const UNION_END: u64 = 288
+pub const IO_DIRECTION: u64 = 32
+pub const IO_SIZE: u64 = 33
+pub const IO_PORT: u64 = 34
+pub const IO_COUNT: u64 = 36
+pub const IO_DATA_OFFSET: u64 = 40
+pub const MMIO_ADDR: u64 = 32
+pub const MMIO_DATA: u64 = 40
+pub const MMIO_LEN: u64 = 48
+pub const MMIO_IS_WRITE: u64 = 52
+pub const FAIL_REASON: u64 = 32
+pub const FAIL_CPU: u64 = 40
+
+pub const KVM_EXIT_IO: u32 = 2
+pub const KVM_EXIT_HLT: u32 = 5
+pub const KVM_EXIT_MMIO: u32 = 6
+pub const KVM_EXIT_SHUTDOWN: u32 = 8
+pub const KVM_EXIT_FAIL_ENTRY: u32 = 9
+pub const KVM_EXIT_INTR: u32 = 10
+pub const KVM_EXIT_IO_IN: u8 = 0
+pub const KVM_EXIT_IO_OUT: u8 = 1
+
+/// Why an exit record was refused.
+@derive(Copy, Eq, Show)
+pub enum Why { Truncated, Direction, Width, Count, Range, MmioLen }
+
+@derive(Copy, Eq, Show)
+pub struct BadExit { pub why: Why }
+
+/// What the vCPU did. Every payload is owned: nothing points into the page.
+@derive(Eq, Show)
+pub enum Event {
+    IoOut { port: u16, width: u8, count: u32, data: Vec<u8> },
+    IoIn { port: u16, width: u8, count: u32 },
+    MmioWrite { addr: u64, data: Vec<u8> },
+    MmioRead { addr: u64, len: u32 },
+    Halt,
+    Shutdown,
+    FailEntry { reason: u64, cpu: u32 },
+    Interrupted,
+    Unknown { reason: u32 },
+}
+
+/// How the run call came back.
+@derive(Copy, Eq)
+pub enum Entry { Returned, Interrupted }
+
+/// One vCPU's exits. A reply borrows it, so the next exit cannot be read
+/// while a reply is owed. Linear, so it cannot be copied into a second
+/// session over the same page.
+pub linear struct Session { priv runs: u64 }
+
+pub fn Session.new() -> Session { Session { runs: 0 } }
+
+pub fn Session.runs(s: Session) -> u64 { s.runs }
+
+pub fn Session.end(move s: Session) -> u64 {
+    let Session { runs } = move s
+    runs
+}
+
+/// The one answer an input exit is owed. Linear: it is given exactly once.
+pub linear struct Reply { priv owner: view Session, priv at: u64, priv size: u64 }
+
+pub fn Reply.size(r: Reply) -> u64 { r.size }
+
+/// An exit, with its reply when the guest waits for data.
+pub linear enum Step {
+    pub Done { event: Event },
+    pub Owed { event: Event, reply: Reply },
+}
+
+priv fn need(end: u64) needs { Page } fails { BadExit } {
+    if end > Page.len() { fail BadExit { why: .Truncated } }
+}
+
+priv fn byte(at: u64) -> u8 needs { Page } fails { BadExit } {
+    try { Page.get(at)? } catch { OutOfRange { .. } => fail BadExit { why: .Truncated } }
+}
+
+priv fn word(at: u64, bytes: u64) -> u64 needs { Page } fails { BadExit } {
+    need(at + bytes)?
+    let v: u64 = 0
+    for i in 0..bytes { v = v | (byte(at + i)?.to_u64() << (8 * i)) }
+    v
+}
+
+priv fn copy(at: u64, size: u64) -> Vec<u8> needs { Page } fails { BadExit } {
+    let out: Vec<u8> = []
+    for i in 0..size { out.push(byte(at + i)?) }
+    out
+}
+
+priv fn io(s: Session) -> Step from { s } needs { Page } fails { BadExit } {
+    need(IO_DATA_OFFSET + 8)?
+    let direction = byte(IO_DIRECTION)?
+    let width = byte(IO_SIZE)?
+    let port = word(IO_PORT, 2)?.to_u16()
+    let count = word(IO_COUNT, 4)?.to_u32()
+    let at = word(IO_DATA_OFFSET, 8)?
+    if direction != KVM_EXIT_IO_IN && direction != KVM_EXIT_IO_OUT { fail BadExit { why: .Direction } }
+    if width != 1 && width != 2 && width != 4 { fail BadExit { why: .Width } }
+    if count == 0 { fail BadExit { why: .Count } }
+    let size = width.to_u64() * count.to_u64()
+    let len = Page.len()
+    if at < UNION_END || at > len || size > len - at { fail BadExit { why: .Range } }
+    if direction == KVM_EXIT_IO_OUT {
+        return .Done { event: .IoOut { port, width, count, data: copy(at, size)? } }
+    }
+    .Owed { event: .IoIn { port, width, count }, reply: Reply { owner: s, at, size } }
+}
+
+priv fn mmio(s: Session) -> Step from { s } needs { Page } fails { BadExit } {
+    need(MMIO_IS_WRITE + 1)?
+    let addr = word(MMIO_ADDR, 8)?
+    let len = word(MMIO_LEN, 4)?
+    if len == 0 || len > 8 { fail BadExit { why: .MmioLen } }
+    if byte(MMIO_IS_WRITE)? != 0 {
+        return .Done { event: .MmioWrite { addr, data: copy(MMIO_DATA, len)? } }
+    }
+    .Owed { event: .MmioRead { addr, len: len.to_u32() }, reply: Reply { owner: s, at: MMIO_DATA, size: len } }
+}
+
+/// Reads the exit the last run left. After an interrupted run the page
+/// still holds the previous exit, so it is not read at all.
+pub fn Session.next(mut s: Session, entry: Entry) -> Step from { s } needs { Page } fails { BadExit } {
+    s.runs = s.runs + 1
+    if entry == .Interrupted { return .Done { event: .Interrupted } }
+    let reason = word(EXIT_REASON, 4)?.to_u32()
+    if reason == KVM_EXIT_IO { return io(s)? }
+    if reason == KVM_EXIT_MMIO { return mmio(s)? }
+    if reason == KVM_EXIT_HLT { return .Done { event: .Halt } }
+    if reason == KVM_EXIT_SHUTDOWN { return .Done { event: .Shutdown } }
+    if reason == KVM_EXIT_INTR { return .Done { event: .Interrupted } }
+    if reason == KVM_EXIT_FAIL_ENTRY {
+        return .Done { event: .FailEntry { reason: word(FAIL_REASON, 8)?, cpu: word(FAIL_CPU, 4)?.to_u32() } }
+    }
+    .Done { event: .Unknown { reason } }
+}
+
+/// Writes the answer into the page. A wrong-sized answer writes nothing and
+/// gives the reply back. The range was checked when the exit was read, so
+/// `OutOfRange` means the page changed length underneath the session.
+pub fn Reply.give(move r: Reply, data: [u8]) -> Result<(), Reply> needs { Page } fails { OutOfRange } {
+    if data.len() != r.size { return .Err(move r) }
+    let Reply { at, size, .. } = move r
+    for i in 0..size {
+        Page.put(at + i, data[i])?
+    }
+    .Ok(())
+}
+
+/// Takes a step apart. Another package cannot match on `Step` itself,
+/// because a step can hold a `Reply`, which only this package may build.
+pub fn Step.split(move st: Step) -> (Event, Option<Reply>) from { st } {
+    match st {
+        .Done { event } => (event, .None)
+        .Owed { event, reply } => (event, .Some(move reply))
+    }
+}

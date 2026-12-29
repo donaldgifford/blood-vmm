@@ -1,0 +1,4 @@
+Workspace {
+    members: ["parser", "guest"]
+    toolchain: "0.0.26"
+}
