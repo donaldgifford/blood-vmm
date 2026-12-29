@@ -11,6 +11,8 @@ One record per Phase 0 experiment. The fields are defined in [IMPL-0001](../impl
 | P04 | PASS | [p04.md](p04.md) |
 | P04b | PASS | [p04b.md](p04b.md) |
 | P05 | PASS | [p05.md](p05.md) |
+| P06 | PASS | [p06.md](p06.md) |
+| P07 | PASS | [p07.md](p07.md) |
 
 ## Reruns
 
