@@ -10,3 +10,11 @@ One record per Phase 0 experiment. The fields are defined in [IMPL-0001](../impl
 | P03 | PASS | [p03.md](p03.md) |
 | P04 | PASS | [p04.md](p04.md) |
 | P05 | PASS | [p05.md](p05.md) |
+
+## Reruns
+
+Spikes are rerun on every toolchain upgrade. A record keeps the compiler it was first written against. Changes in behaviour are noted in the record.
+
+| Date | Blood | Result | Changes |
+| --- | --- | --- | --- |
+| 2026-12-29 | 0.0.26 (9278c48e) | P00 to P05 PASS | [P00](p00.md): the compiler now refuses an undeclared dependency. [P04](p04.md): reading a private field from another package is now refused |

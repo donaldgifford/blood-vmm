@@ -5,7 +5,6 @@
 # Runs the owner tests against the fake host in both profiles, then:
 #   - each file under refused/ appended to the client package, which the
 #     compiler must reject with the diagnostic named below;
-#   - one case the compiler accepts, recorded as a known limit;
 #   - two owner bugs planted on purpose, which the ledger must catch.
 
 set -euo pipefail
@@ -22,6 +21,7 @@ readonly REFUSED=(
   "never_closed:linear_not_consumed"
   "forge:privacy_violation"
   "write_fd:sealed_field_write"
+  "read_fd:sealed_field_read"
   "raw_host:privacy_violation"
   "private_key:unbound_name"
   "no_key:argument_arity_mismatch"
@@ -77,12 +77,6 @@ main() {
     got="$(grep -oE "rejected ${want}" <<< "${out}" | head -n 1 || true)"
     expect "${name}" "rejected ${want}" "${got}"
   done
-
-  note "== known limit"
-  dir="$(stage read_fd)"
-  cat "${HERE}/refused/read_fd_ACCEPTED.blood" >> "${dir}/client/lib_tests.blood"
-  out="$(run_tests "${dir}")"
-  expect "another package can read a private field" "executed=15 passed=15 failed=0" "$(counts "${out}")"
 
   note "== planted owner bugs"
   dir="$(stage bug-leak)"

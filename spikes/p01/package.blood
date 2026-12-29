@@ -1,7 +1,7 @@
 Package {
     name: "p01"
     version: "0.1.0"
-    toolchain: "0.0.21"
+    toolchain: "0.0.26"
     ffi: Ffi {
         symbols: ["fx_*", "ioctl", "pipe", "close", "write"]
         linux: Link { c_sources: ["fixture.c"] }

@@ -211,7 +211,7 @@ Nothing exists yet, so every interface here is new. Names describe behavior. The
 
 `kvm` produces typed exits and exposes a narrow handle for the immediate-exit flag. `machine` runs the vCPU loop, routes exits to the bus and owns the worker a stop request targets.
 
-Use linear resources where the compiler can enforce consumption. Test early returns and partial creation. Where the type system cannot encode a relationship, keep constructors private and enforce state transitions in the owner. Never permit copying an owning descriptor through a public integer conversion. In Blood 0.0.21 a `priv` field can be read from another package, though not written or used to build the struct. A caller can learn a descriptor number, so no public operation may accept one.
+Use linear resources where the compiler can enforce consumption. Test early returns and partial creation. Where the type system cannot encode a relationship, keep constructors private and enforce state transitions in the owner. Never permit copying an owning descriptor through a public integer conversion. Since Blood 0.0.22 another package cannot read, write or build through a `priv` field. No public operation may accept a raw descriptor number in any case.
 
 <!--docz:api-changes:end-->
 

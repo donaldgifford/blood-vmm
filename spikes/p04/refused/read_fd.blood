@@ -1,5 +1,5 @@
 
-test "accepted: reading the raw descriptor number" {
+test "refused: reading the raw descriptor number" {
     provide { owner.Host.Fake } {
         let k = owner.Kvm.open()?
         let raw = k.fd

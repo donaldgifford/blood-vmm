@@ -29,4 +29,5 @@ this project adheres to [Semantic Versioning](https://semver.org/).
 
 - Repair the just recipes and lint docs in CI
 - Add CLAUDE.md, Blood skills and a Blood check and lint gate
+- Move the toolchain to Blood 0.0.26
 

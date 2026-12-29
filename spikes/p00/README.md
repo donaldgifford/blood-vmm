@@ -1,6 +1,6 @@
 # P00 • Toolchain and two-runner baseline
 
-Run `./run.sh`. It needs `blood` 0.0.21, a C compiler and `jq`.
+Run `./run.sh`. It needs `blood` 0.0.26, a C compiler and `jq`.
 
 `ws/` is a two-member workspace: `app` prints a string it gets from `helper`.
 The runner copies it twice, builds each copy from an empty compiler database,

@@ -28,6 +28,7 @@ Each pattern names the spike that proved it. Read the spike before copying the p
 | A resource released exactly once | `linear struct` with `priv` fields and a `close(move x)` | `spikes/p03`, `spikes/p04` |
 | Release on every path | `defer Owner.close(move x)` right after acquiring | `spikes/p03` |
 | Stop other packages calling a public service | Every operation takes a key struct with a `priv` field | `spikes/p04` |
+| Hide a descriptor number | A `priv` field. Another package cannot read, write or build through it | `spikes/p04` |
 | A fake host for tests | An ordinary `service` with a real layer and a fake layer. An `extern service` cannot be replaced | `spikes/p04` |
 | Fake state | `std.sync.Shared<std.sync.Mutex<T>>` in the layer, read and written with `Shared.with_mutex` | `spikes/p04` |
 
