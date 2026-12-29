@@ -1,0 +1,65 @@
+namespace kvm
+
+// Variant A: the caller keeps the RAM. A slot borrows it.
+
+/// A VM descriptor. `fail_remove` makes every slot removal fail, the way a
+/// kernel refusal would.
+pub linear struct Vm { priv fd: i32, priv fail_remove: bool }
+
+pub fn Vm.new(fd: i32, fail_remove: bool) -> Vm { Vm { fd, fail_remove } }
+
+/// Proof that one VM is gone. Only `Vm.close` makes one.
+@derive(Copy)
+pub struct Closed { priv fd: i32 }
+
+pub fn Vm.close(move v: Vm) -> Closed needs { Ledger } {
+    let Vm { fd, .. } = move v
+    Ledger.note("close", fd.to_u64())
+    Closed { fd }
+}
+
+/// A1: a slot that borrows its VM and its RAM. Neither can be released
+/// while the slot exists.
+pub linear struct Slot { priv vm: view Vm, priv ram: view Ram, priv id: u32 }
+
+pub fn Vm.install(vm: Vm, id: u32, ram: Ram) -> Slot from { vm, ram } needs { Ledger } {
+    Ledger.note("set", id.to_u64())
+    Slot { vm, ram, id }
+}
+
+pub fn Slot.base(s: Slot) -> u64 { s.ram.addr }
+
+/// Gives the slot back when the kernel refuses.
+pub fn Slot.remove(move s: Slot) -> Result<(), Slot> needs { Ledger } {
+    if s.vm.fail_remove { return .Err(move s) }
+    let Slot { id, .. } = move s
+    Ledger.note("delete", id.to_u64())
+    .Ok(())
+}
+
+/// A2: a slot that borrows only its RAM and names its VM by number, so the
+/// VM can be closed while the slot is outstanding.
+pub linear struct Pin { priv ram: view Ram, priv vm_fd: i32, priv id: u32, priv fails: bool }
+
+pub fn Vm.pin(vm: Vm, id: u32, ram: Ram) -> Pin from { ram } needs { Ledger } {
+    Ledger.note("set", id.to_u64())
+    Pin { ram, vm_fd: vm.fd, id, fails: vm.fail_remove }
+}
+
+/// Gives the pin back when the kernel refuses or the VM is the wrong one.
+/// It borrows the VM, so it cannot be called after `Vm.close`.
+pub fn Pin.remove(move p: Pin, vm: Vm) -> Result<(), Pin> needs { Ledger } {
+    if p.fails || p.vm_fd != vm.fd { return .Err(move p) }
+    let Pin { id, .. } = move p
+    Ledger.note("delete", id.to_u64())
+    .Ok(())
+}
+
+/// Ends a pin whose removal failed. It needs proof that the pin's VM is
+/// gone, because only then does the kernel hold no reference to the RAM.
+pub fn Pin.discard(move p: Pin, proof: Closed) -> Result<(), Pin> needs { Ledger } {
+    if p.vm_fd != proof.fd { return .Err(move p) }
+    let Pin { id, .. } = move p
+    Ledger.note("discard", id.to_u64())
+    .Ok(())
+}

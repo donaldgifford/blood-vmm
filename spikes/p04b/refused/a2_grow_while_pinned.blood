@@ -1,0 +1,12 @@
+
+pub fn refused() needs { kvm.Ledger } {
+    let vm = kvm.Vm.new(3, false)
+    let rams: Vec<kvm.Ram> = []
+    rams.push(kvm.Ram.new(0x10000, PAGE))
+    let pins: Vec<kvm.Pin> = []
+    pins.push(vm.pin(0, rams[0]))
+    rams.push(kvm.Ram.new(0x20000, PAGE))
+    let proof = vm.close()
+    for p in move pins { end_pin(move p, proof) }
+    for r in move rams { r.free() }
+}

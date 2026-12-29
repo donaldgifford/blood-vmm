@@ -1,0 +1,10 @@
+
+pub fn refused() -> u64 needs { std.tasks.Tasks, kvm.Ledger } {
+    let ram = kvm.Mapping.new(0x40000, PAGE)
+    let win = mem.Window.over(ram.span(), 0x1000)
+    scope {
+        let t = fork { try { win.host(0x1002)? } catch { mem.OutOfRange { .. } => 0 } }
+        ram.free()
+        t.join_ok()
+    }
+}

@@ -1,0 +1,3 @@
+mem kvm
+app kvm
+app mem

@@ -1,0 +1,9 @@
+
+pub linear struct Bundle { vm: kvm.Vm, ram: kvm.Ram, slot: kvm.Slot }
+
+pub fn refused() -> Bundle needs { kvm.Ledger } {
+    let vm = kvm.Vm.new(3, false)
+    let ram = kvm.Ram.new(0x10000, PAGE)
+    let slot = vm.install(0, ram)
+    Bundle { vm: move vm, ram: move ram, slot: move slot }
+}

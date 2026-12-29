@@ -1,0 +1,29 @@
+namespace kvm
+
+// Variant D: something a worker thread may borrow.
+//
+// A `fork` may not borrow a `linear` value. So the linear owner holds a
+// plain struct with the address and length, and lends a view of that.
+//
+// A plain struct of numbers can be cloned, and `.to_owned()` on a view of it
+// would give an owned copy that outlives the mapping. The `seal` field stops
+// that: an atomic can be shared between threads but not cloned.
+
+pub struct Span { priv addr: u64, priv len: u64, priv seal: std.sync.Atomic<u8> }
+
+pub fn Span.base(s: Span) -> u64 { s.addr }
+
+pub fn Span.len(s: Span) -> u64 { s.len }
+
+pub linear struct Mapping { priv span: Span }
+
+pub fn Mapping.new(addr: u64, len: u64) -> Mapping {
+    Mapping { span: Span { addr, len, seal: std.sync.Atomic.new(0) } }
+}
+
+pub fn Mapping.span(m: Mapping) -> view Span { m.span }
+
+pub fn Mapping.free(move m: Mapping) needs { Ledger } {
+    let Mapping { span } = move m
+    Ledger.note("free", span.addr)
+}

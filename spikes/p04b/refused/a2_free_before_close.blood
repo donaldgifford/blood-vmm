@@ -1,0 +1,13 @@
+
+pub fn refused() needs { kvm.Ledger } {
+    let vm = kvm.Vm.new(3, true)
+    let ram = kvm.Ram.new(0x20000, PAGE)
+    let pin = vm.pin(0, ram)
+    let kept = match pin.remove(vm) {
+        .Ok(_) => Option<kvm.Pin>.None
+        .Err(back) => Option.Some(move back)
+    }
+    ram.free()
+    let proof = vm.close()
+    if move kept is .Some(p) { end_pin(move p, proof) }
+}

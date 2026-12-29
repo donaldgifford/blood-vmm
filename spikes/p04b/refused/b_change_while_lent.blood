@@ -1,0 +1,9 @@
+
+pub fn refused() -> u64 needs { kvm.Ledger } fails { kvm.NoSlot, mem.OutOfRange } {
+    let g = kvm.Guest.new(4)
+    defer kvm.Guest.close(move g)
+    g.adopt(0, kvm.Ram.new(0x10000, PAGE))
+    let reg = mem.Region.over(g.ram(0)?, 0x1000)
+    g.adopt(1, kvm.Ram.new(0x20000, PAGE))
+    reg.host(0x1010)?
+}

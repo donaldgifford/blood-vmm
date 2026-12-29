@@ -1,0 +1,31 @@
+namespace mem
+
+// Guest addressing over memory another package owns. `kvm` does not depend
+// on this package.
+
+@derive(Copy)
+pub struct OutOfRange { pub gpa: u64 }
+
+/// Over RAM lent by a guest.
+pub struct Region { priv ram: view kvm.Ram, priv gpa: u64 }
+
+pub fn Region.over(ram: view kvm.Ram, gpa: u64) -> Region from { ram } {
+    Region { ram, gpa }
+}
+
+pub fn Region.host(r: Region, gpa: u64) -> u64 fails { OutOfRange } {
+    if gpa < r.gpa || gpa - r.gpa >= r.ram.len() { fail OutOfRange { gpa } }
+    r.ram.base() + (gpa - r.gpa)
+}
+
+/// Over a span, which a worker thread may borrow.
+pub struct Window { priv span: view kvm.Span, priv gpa: u64 }
+
+pub fn Window.over(span: view kvm.Span, gpa: u64) -> Window from { span } {
+    Window { span, gpa }
+}
+
+pub fn Window.host(w: Window, gpa: u64) -> u64 fails { OutOfRange } {
+    if gpa < w.gpa || gpa - w.gpa >= w.span.len() { fail OutOfRange { gpa } }
+    w.span.base() + (gpa - w.gpa)
+}

@@ -1,0 +1,92 @@
+namespace app
+
+// A caller in a third package. Everything here uses only what `kvm` and
+// `mem` export.
+
+pub const PAGE: u64 = 4096
+
+priv fn end_slot(move s: kvm.Slot) needs { kvm.Ledger } {
+    match s.remove() { .Ok(_) => (), .Err(again) => end_slot(move again) }
+}
+
+priv fn end_pin(move p: kvm.Pin, proof: kvm.Closed) needs { kvm.Ledger } {
+    match p.discard(proof) { .Ok(_) => (), .Err(again) => end_pin(move again, proof) }
+}
+
+/// A1. The caller owns VM and RAM. The slot borrows both.
+pub fn borrowed_slot() -> u64 needs { kvm.Ledger } {
+    let vm = kvm.Vm.new(3, false)
+    let ram = kvm.Ram.new(0x10000, PAGE)
+    let slot = vm.install(0, ram)
+    let base = slot.base()
+    end_slot(move slot)
+    ram.free()
+    let _ = vm.close()
+    base
+}
+
+/// A2. Removal fails. The pin comes back, the VM is closed, and only the
+/// proof of that lets the pin and then the RAM go.
+pub fn failed_removal() -> bool needs { kvm.Ledger } {
+    let vm = kvm.Vm.new(3, true)
+    let ram = kvm.Ram.new(0x20000, PAGE)
+    let pin = vm.pin(0, ram)
+    let kept = match pin.remove(vm) {
+        .Ok(_) => Option<kvm.Pin>.None
+        .Err(back) => Option.Some(move back)
+    }
+    let came_back = kept is .Some(_)
+    let proof = vm.close()
+    if move kept is .Some(p) { end_pin(move p, proof) }
+    ram.free()
+    came_back
+}
+
+/// A2 with several regions held in a `Vec`.
+pub fn many_pins() -> u64 needs { kvm.Ledger } {
+    let vm = kvm.Vm.new(3, false)
+    let rams: Vec<kvm.Ram> = []
+    rams.push(kvm.Ram.new(0x10000, PAGE))
+    rams.push(kvm.Ram.new(0x20000, PAGE))
+    let pins: Vec<kvm.Pin> = []
+    for i in 0..rams.len() { pins.push(vm.pin(i.to_u32(), rams[i])) }
+    let n = pins.len()
+    let left: Vec<kvm.Pin> = []
+    for p in move pins {
+        match p.remove(vm) { .Ok(_) => (), .Err(back) => left.push(move back) }
+    }
+    let proof = vm.close()
+    for p in move left { end_pin(move p, proof) }
+    for r in move rams { r.free() }
+    n
+}
+
+/// B. The guest owns the RAM. `mem` wraps a view of it. Once the region is
+/// no longer used, the guest can change again.
+pub fn lent_region() -> u64 needs { kvm.Ledger } fails { kvm.NoSlot, mem.OutOfRange } {
+    let g = kvm.Guest.new(4)
+    defer kvm.Guest.close(move g)
+    g.adopt(0, kvm.Ram.new(0x10000, PAGE))
+    let reg = mem.Region.over(g.ram(0)?, 0x1000)
+    let host = reg.host(0x1010)?
+    g.adopt(1, kvm.Ram.new(0x20000, PAGE))
+    host + g.count()
+}
+
+/// C. Code under a `provide` uses the machine. It never holds the guest.
+pub fn under_machine() -> u64 needs { kvm.Machine } fails { kvm.NoSlot } {
+    kvm.Machine.host(0x10)? + kvm.Machine.slots()
+}
+
+/// D. A worker thread borrows a window while the parent keeps the mapping.
+pub fn worker_window() -> u64 needs { std.tasks.Tasks, kvm.Ledger } fails { mem.OutOfRange } {
+    let ram = kvm.Mapping.new(0x40000, PAGE)
+    defer kvm.Mapping.free(move ram)
+    let win = mem.Window.over(ram.span(), 0x1000)
+    let here = win.host(0x1001)?
+    let there = scope {
+        let t = fork { try { win.host(0x1002)? } catch { mem.OutOfRange { .. } => 0 } }
+        t.join_ok()
+    }
+    here + there
+}

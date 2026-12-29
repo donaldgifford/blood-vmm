@@ -1,0 +1,56 @@
+namespace kvm
+
+// Variant B: the VM owns the RAM and lends views of it.
+
+@derive(Copy)
+pub struct NoSlot { pub id: u32 }
+
+pub linear struct Guest { priv fd: i32, priv ids: Vec<u32>, priv rams: Vec<Ram> }
+
+pub fn Guest.new(fd: i32) -> Guest { Guest { fd, ids: [], rams: [] } }
+
+pub fn Guest.adopt(mut g: Guest, id: u32, move ram: Ram) needs { Ledger } {
+    Ledger.note("set", id.to_u64())
+    g.ids.push(id)
+    g.rams.push(move ram)
+}
+
+/// Lends the RAM behind a slot. The guest cannot change or close while the
+/// view is in use.
+pub fn Guest.ram(g: Guest, id: u32) -> view Ram fails { NoSlot } {
+    for i in 0..g.ids.len() {
+        if g.ids[i] == id { return g.rams[i] }
+    }
+    fail NoSlot { id }
+}
+
+pub fn Guest.count(g: Guest) -> u64 { g.ids.len() }
+
+/// Closes the VM first, then frees every region.
+pub fn Guest.close(move g: Guest) needs { Ledger } {
+    let Guest { fd, rams, .. } = move g
+    Ledger.note("close", fd.to_u64())
+    for r in move rams { r.free() }
+}
+
+// Variant C: a layer owns the guest for the length of a `provide`.
+
+pub service Machine {
+    fn slots() -> u64;
+    fn host(gpa: u64) -> u64 fails { NoSlot };
+}
+
+priv fn guest_with(move ram: Ram) -> Guest needs { Ledger } {
+    let g = Guest.new(5)
+    g.adopt(0, move ram)
+    g
+}
+
+priv fn guest_drop(move g: Guest) needs { Ledger } { Guest.close(move g) }
+
+pub layer Machine.Live(move ram: Ram): Machine needs { Ledger } {
+    let guest: Guest = guest_with(move ram)
+    defer guest_drop(move guest)
+    fn slots() -> u64 { guest.count() }
+    fn host(gpa: u64) -> u64 fails { NoSlot } { guest.ram(0)?.base() + gpa }
+}
