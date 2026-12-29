@@ -14,6 +14,7 @@ this project adheres to [Semantic Versioning](https://semver.org/).
 - *(spikes)* Add P03 mapping lifetime and P04 ownership spikes
 - *(spikes)* Add P04b ownership variants across packages
 - *(spikes)* Add run-time slots over reserved RAM to P04b
+- *(spikes)* Add P06 exit parser and P07 first real guest
 
 ### Documentation
 
@@ -28,6 +29,7 @@ this project adheres to [Semantic Versioning](https://semver.org/).
 - *(design)* Move slot RAM ownership into the kvm VM owner
 - Record P04b and propose ADR-0001 for guest RAM ownership
 - Accept ADR-0001 and rewrite memory ownership in the designs
+- Record P06 and P07 and mark C06 and kvm as Pure
 
 ### Miscellaneous Tasks
 
