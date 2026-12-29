@@ -65,7 +65,7 @@ fmt-prettier +files:
 # ─── Blood ──────────────────────────────────────────────────────────
 
 # Every directory that roots a Blood package or workspace
-blood_roots := "spikes/p00/ws spikes/p01 spikes/p02 spikes/p03 spikes/p04/ws spikes/p05"
+blood_roots := "spikes/p00/ws spikes/p01 spikes/p02 spikes/p03 spikes/p04/ws spikes/p04b/ws spikes/p05"
 
 # Toolchain version on PATH, such as 0.0.22
 blood_version := `blood --version 2>/dev/null | awk '{print $2}' || echo unknown`

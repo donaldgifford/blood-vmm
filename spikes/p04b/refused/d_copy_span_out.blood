@@ -1,0 +1,7 @@
+
+pub fn refused() -> u64 needs { kvm.Ledger } {
+    let ram = kvm.Mapping.new(0x40000, PAGE)
+    let stolen = ram.span().to_owned()
+    ram.free()
+    stolen.base()
+}

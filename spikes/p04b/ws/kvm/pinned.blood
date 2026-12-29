@@ -1,0 +1,31 @@
+namespace kvm
+
+// Variant C2: one layer holds the RAM, the VM and a pin that borrows them.
+// A struct cannot do this. A layer's `let` steps live on the `provide` frame
+// like locals, and are released in reverse order: slot, VM, RAM.
+
+pub service Pinned {
+    fn base() -> u64;
+}
+
+priv fn pin_drop(move p: Pin, vm: Vm) needs { Ledger } {
+    match p.remove(vm) { .Ok(_) => (), .Err(back) => pin_drop(move back, vm) }
+}
+
+priv fn vm_drop(move v: Vm) needs { Ledger } { let _ = Vm.close(move v) }
+
+priv fn ram_drop(move r: Ram) needs { Ledger } { Ram.free(move r) }
+
+priv fn vm_make() -> Vm { Vm.new(6, false) }
+
+priv fn ram_make() -> Ram { Ram.new(0x50000, 4096) }
+
+pub layer Pinned.Live: Pinned needs { Ledger } {
+    let ram: Ram = ram_make()
+    defer ram_drop(move ram)
+    let vm: Vm = vm_make()
+    defer vm_drop(move vm)
+    let pin: Pin = Vm.pin(vm, 0, ram)
+    defer pin_drop(move pin, vm)
+    fn base() -> u64 { ram.base() }
+}

@@ -1,0 +1,7 @@
+
+pub fn refused() -> u64 needs { std.tasks.Tasks, kvm.Ledger } {
+    let ram = kvm.Ram.new(0x40000, PAGE)
+    let there = scope { let t = fork { ram.base() }; t.join_ok() }
+    ram.free()
+    there
+}

@@ -83,7 +83,7 @@ How to use it:
 | --- | --- |
 | Blood | 0.0.26 (9278c48e, store vintage 33f2e756). First run on 0.0.21 (ecd70744) |
 | Host | Linux 6.18.59 x86_64 |
-| Tracker state as of | 2026-12-29, P00 to P05 rerun on 0.0.26 |
+| Tracker state as of | 2026-12-29, P00 to P05 rerun on 0.0.26, P04b added |
 
 Statuses apply to this compiler. A new compiler means a new pass over the table.
 
@@ -100,9 +100,9 @@ Statuses apply to this compiler. A new compiler means a new pass over the table.
 | C02 | FFI call shapes for `ioctl`: no argument, scalar, const pointer, writable pointer, with errno | P01 | [P01](../evidence/p01.md) passed all four shapes and errno in both profiles. [P05](../evidence/p05.md) used them on `/dev/kvm` and matched C | Pure | |
 | C03 | C-compatible layouts: nested structures, unions, explicit padding | P02 | [P02](../evidence/p02.md) passed. Six KVM structures match the kernel headers in size, alignment and field position, with 26 constants. Unions are `@repr(C, union)` structs, and a structure member is reached under `std.Unsafe` | Pure | |
 | C04 | Owned OS mappings with stable addresses and raw access to mapped bytes | P03 | [P03](../evidence/p03.md) passed. A linear owner over `mmap` keeps its address through moves, and 1,000 cycles leave nothing mapped | Pure | |
-| C05 | Owned resources the compiler will not copy or release twice | P04, P11 | [P04](../evidence/p04.md) passed on a fake host. Ten misuse cases from a second package fail to compile. Eleven since 0.0.22, which also refuses reading a private field from outside. P11 repeats it on real KVM | Pure | |
+| C05 | Owned resources the compiler will not copy or release twice | P04, P11 | [P04](../evidence/p04.md) passed on a fake host. Ten misuse cases from a second package fail to compile. Eleven since 0.0.22, which also refuses reading a private field from outside. [P04b](../evidence/p04b.md) showed borrowing ties RAM to a slot across packages, with nineteen more refused cases. P11 repeats it on real KVM | Pure | |
 | C06 | Bounded parsing of kernel-written memory that survives optimization | P06, P07 | None | Unknown | |
-| C07 | A native thread with stable identity that can block in a syscall | P08 | None | Unknown | |
+| C07 | A native thread with stable identity that can block in a syscall | P08 | In [P04b](../evidence/p04b.md) a pool task borrowed guest memory while its parent kept the owner. Thread identity and blocking are untested | Unknown | |
 | C08 | Signal delivery to a chosen thread, with a handler or a signal mask | P08 | The FFI guide says a `@c_fn` callback marked `signal_safe: true` can be a signal handler. Untested | Unknown | |
 | C09 | Atomic load and store with ordering on externally mapped memory | P09 | `std.rt.atomic_load_at` is rejected in an external package on 0.0.21 (INV-0002). Other public APIs are untested | Unknown | |
 | C10 | epoll, eventfd and timerfd | P10 | Declarations exist in `std/os/poll.blood` | Unknown | |
@@ -154,9 +154,9 @@ Five of ten capabilities are Pure and none has needed a wrapper. This document c
 ## Recommendation
 
 1. Run P06 and P07 next. They answer C06, the last thing `kvm` waits on, and P07 is the first real guest.
-2. Settle how `vm_memory` reaches RAM the `kvm` VM owner holds before building either. DESIGN-0001 now has `kvm` hold the mapping behind each slot, because in P04 a lease held apart from its VM could be released through the wrong VM. The access path is its open question.
+2. Build `kvm`, `vm_memory` and `machine` to [ADR-0001](../adr/0001-tie-guest-ram-to-kvm-slots-with-borrowed-pins-inside-a-machine.md), accepted 2026-12-29. Guest RAM stays in `vm_memory`, a `kvm` pin borrows it, and the machine is a layer. The first real package work must exercise the chain from a region through a `vmm_sys` mapping to a pin, which P04b did with one stand-in type.
 3. Start `vm_device`, `vm_allocator` and `vm_superio` whenever convenient. They are independent of every open capability.
-4. Treat C09 as the first likely ADR. If P09 finds no public API with the required ordering, the choice is a wrapper or an upstream change.
+4. Treat C09 as the first likely wrapper ADR. If P09 finds no public API with the required ordering, the choice is a wrapper or an upstream change.
 5. Group the design and implementation work by status once rows settle. Pure packages can share one plan. A package with a wrapper gets its ADR first.
 
 <!--docz:recommendation:end-->

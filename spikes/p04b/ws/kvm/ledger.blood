@@ -1,0 +1,24 @@
+namespace kvm
+
+/// Records every release, in order, so tests can see what ran and when.
+pub service Ledger {
+    fn note(what: str, n: u64);
+    fn trace() -> str;
+}
+
+priv struct LedgerState { text: str }
+
+priv fn ledger_add(mut st: LedgerState, what: str, n: u64) {
+    let before = st.text.clone()
+    st.text = if before.len() == 0 { "$what:$n" } else { "$before $what:$n" }
+}
+
+pub layer Ledger.Memory: Ledger {
+    let state: std.sync.Shared<std.sync.Mutex<LedgerState>> = std.sync.Shared.new_mutex<LedgerState>(LedgerState { text: "" })
+    fn note(what: str, n: u64) {
+        std.sync.Shared.with_mutex<LedgerState, ()>(state, { mut st: LedgerState => ledger_add(mut st, what, n) })
+    }
+    fn trace() -> str {
+        std.sync.Shared.with_mutex<LedgerState, str>(state, { mut st: LedgerState => st.text.clone() })
+    }
+}

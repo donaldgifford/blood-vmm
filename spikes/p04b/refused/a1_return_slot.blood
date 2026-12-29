@@ -1,0 +1,5 @@
+
+pub fn refused(vm: kvm.Vm) -> kvm.Slot needs { kvm.Ledger } {
+    let ram = kvm.Ram.new(0x10000, PAGE)
+    vm.install(0, ram)
+}

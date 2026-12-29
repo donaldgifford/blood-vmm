@@ -1,0 +1,16 @@
+namespace kvm
+
+/// Stand-in for an owned mapping. No memory is mapped: this spike is about
+/// what the compiler lets another package do, and P03 covers real mappings.
+pub linear struct Ram { priv addr: u64, priv len: u64 }
+
+pub fn Ram.new(addr: u64, len: u64) -> Ram { Ram { addr, len } }
+
+pub fn Ram.base(r: Ram) -> u64 { r.addr }
+
+pub fn Ram.len(r: Ram) -> u64 { r.len }
+
+pub fn Ram.free(move r: Ram) needs { Ledger } {
+    let Ram { addr, .. } = move r
+    Ledger.note("free", addr)
+}

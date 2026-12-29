@@ -33,5 +33,6 @@ docz create adr "Your ADR Title"
 <!-- markdownlint-disable MD013 -->
 | ID | Title | Status | Date | Author | Link |
 | --- | --- | --- | --- | --- | --- |
+| ADR-0001 | Tie guest RAM to KVM slots with borrowed pins inside a machine layer | Accepted | 2026-12-29 | Donald Gifford | [0001-tie-guest-ram-to-kvm-slots-with-borrowed-pins-inside-a-machine.md](0001-tie-guest-ram-to-kvm-slots-with-borrowed-pins-inside-a-machine.md) |
 <!-- markdownlint-restore -->
 <!-- END DOCZ AUTO-GENERATED -->

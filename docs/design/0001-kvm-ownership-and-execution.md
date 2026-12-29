@@ -93,7 +93,7 @@ flowchart TD
 
 [RFC-0001](../rfc/0001-build-reusable-kvm-components-in-blood.md) sets the scope. [INV-0002](../investigation/0002-evaluate-blood-and-rust-vmm-precedents.md) read the rust-vmm implementation and found two points this design answers directly:
 
-- rust-vmm marks memory registration unsafe and leaves the backing lifetime to the caller. Here the VM owner in `kvm` takes the mapping and holds it for as long as the slot is registered.
+- rust-vmm marks memory registration unsafe and leaves the backing lifetime to the caller. Here installing a slot returns a pin that borrows the RAM, and the compiler refuses to release the RAM while the pin exists.
 - rust-vmm returns an exit that borrows the run mapping. Here small payloads are copied into owned events and reply destinations stay private.
 
 Three facts from the [Linux KVM API](https://docs.kernel.org/virt/kvm/api.html) shape the protocol. Port I/O and MMIO complete only when `KVM_RUN` is entered again. `immediate_exit` is sampled at entry and cannot wake a running guest. The run mapping length comes from `KVM_GET_VCPU_MMAP_SIZE`, not from the size of the C structure.
@@ -117,21 +117,22 @@ Owners do not call the `extern service` directly, because Blood cannot replace o
 
 Guest physical addresses and host addresses are different types. Use half-open regions. For a requested guest range check `gpa >= base`, calculate `delta = gpa - base`, require `delta < length` and `size <= length - delta` before adding a host address. Reject zero-length registrations and accesses, wrapping endpoints, duplicate slots and overlaps. Require host-page alignment for initial RAM and reject cross-region transfers until a segmented API exists.
 
-Three packages share the work:
+Four packages share the work, as [ADR-0001](../adr/0001-tie-guest-ram-to-kvm-slots-with-borrowed-pins-inside-a-machine.md) decided:
 
-- `vmm_sys` owns the raw mapping primitive. `kvm` needs it for the run page and cannot depend on `vm_memory`.
-- The `kvm` VM owner takes a `vmm_sys` mapping when it installs a slot and holds it until the slot is removed or the VM is closed. Callers name a slot. There is no separate lease value.
-- `vm_memory` adds guest addressing and checked access over RAM the VM holds.
-- `machine` decides which regions exist and when. It holds no lease.
+- `vmm_sys` owns the raw mapping. A linear `Mapping` holds a sealed span with the address and length. `kvm` also needs it for the run page.
+- `vm_memory` owns guest RAM. A region is a mapping plus guest addressing. It lends windows over the span for checked access and does not depend on `kvm`.
+- `kvm` holds no guest RAM. Installing a slot returns a linear `Pin` that borrows the region's mapping. The compiler refuses to move or release that RAM while the pin exists. `kvm` names the mapping by its `vmm_sys` type, so it does not depend on `vm_memory`.
+- `machine` is a layer. It declares the RAM, then the VM, then the pins, and a layer releases its state in reverse order. Code under its `provide` calls the machine's service and never holds an owner.
 
-The first plan gave `machine` a lease that tied a region to a slot. [P04](../evidence/p04.md) tried that shape with a lease held apart from its VM. The lease could be handed to the wrong VM, which leaked its RAM, and nothing tied the lease's lifetime to the VM's. Blood's privacy works per package, not per set of trusted packages, so `kvm` cannot open the slot call to `machine` alone. The slot call and the owner of the RAM behind it therefore share a package. This is still pure Blood and adds no dependency.
+The first plan gave `machine` a lease that tied a region to a slot. [P04](../evidence/p04.md) tried a lease that held no borrow. It could be handed to the wrong VM, which leaked its RAM, so P04 moved the RAM into the VM. [P04b](../evidence/p04b.md) then showed that a value with a borrowed view ties RAM to a slot across packages, which keeps the owners apart safely. The alternative it also proved, where the VM owns the RAM and lends views, is the fallback recorded in the ADR.
 
-P04 ran two packages against a fake host with made-up addresses. It did not build `vmm_sys`, `kvm` and `vm_memory`. P11 repeats the lifecycle on real KVM.
+P04b used stand-ins: one RAM type, no mapped memory and no KVM call. The chain from a `vm_memory` region through a `vmm_sys` mapping to a `kvm` pin is first exercised when those packages are built. P11 repeats the lifecycle on real KVM.
 
 1. Allocate anonymous writable RAM and initialize the payload before running.
-2. Reserve a slot and move the mapping into the VM owner. Publish the slot only after the kernel accepts it. If the kernel refuses, release the mapping.
-3. While registered, prevent resize, release and unrestricted writable slices. Keep initial device access synchronous with the stopped vCPU.
-4. Stop and join all users before removing slots. A zero-sized region removes the slot. If removal fails, the VM owner keeps the mapping and the slot stays taken. Close the VM descriptor first, then release what it still holds. If ownership is uncertain, terminate the isolated worker process.
+2. Install the slot and take the pin. If the kernel refuses, no pin exists and the RAM is released as usual.
+3. While a pin exists the RAM cannot be resized, moved or released. Do not hand out unrestricted writable slices. Keep initial device access synchronous with the stopped vCPU.
+4. Stop and join all users before removing slots. A zero-sized region removes the slot. `Pin.remove` borrows the VM and gives the pin back if the kernel refuses. A pin that came back ends only through `Pin.discard`, which needs the proof value `Vm.close` returns. So after a failed removal the VM closes first and the RAM is released after it. If ownership is uncertain, terminate the isolated worker process.
+5. The RAM is fixed for the life of the machine's `provide`. Slots can change at run time only inside RAM reserved up front, through a reservation type that is not built until hotplug is wanted.
 
 ### Run mapping
 
@@ -178,7 +179,7 @@ Publish a stop request with synchronization, then target the worker with a teste
 
 ### Teardown
 
-Shutdown order is stop new dispatch → finish pending work or mark failed → join workers → release run mappings and vCPU descriptors → remove slots → release RAM → close VM and KVM handles. Unwind partial construction in reverse acquisition order. Save the first failure and attach cleanup failures separately.
+Shutdown order is stop new dispatch → finish pending work or mark failed → join workers → release run mappings and vCPU descriptors → remove slots → close the VM → release RAM → close the KVM handle. The machine layer's declaration order fixes the last four steps. Unwind partial construction in reverse acquisition order. Save the first failure and attach cleanup failures separately.
 
 ### Device seams
 
@@ -263,7 +264,8 @@ There is nothing to migrate. Capabilities arrive in this order, each behind its 
 <!--docz:open-questions:start-->
 ## Open Questions
 
-- How does `vm_memory` reach the bytes of a mapping the `kvm` VM owner holds? `kvm` cannot depend on `vm_memory`. One option is that the VM lends a view of the mapping and `vm_memory` wraps the view. P04 did not test this.
+- A layer's operations cannot change plain layer state. Which machine state needs a `Shared<Mutex<T>>`, and does that cost anything on the exit path?
+- Does the sealed span hold up once windows read and write bytes from a vCPU thread? P04b only translated addresses from a pool task.
 - Can Blood keep a worker on one native thread while it blocks in `KVM_RUN`?
 - Which stop path is primary? The KVM API documents two. A handler can set `immediate_exit`. Or a signal can stay blocked in the thread and be unblocked only during `KVM_RUN` with `KVM_SET_SIGNAL_MASK`, which returns `EINTR` without delivering the signal. The second runs no Blood code in a handler. The kernel documentation notes it scales worse, which matters little for one vCPU. P08 should try both.
 - Which host operations need a wrapper? INV-0005 tracks the answer per capability.

@@ -126,10 +126,10 @@ blood-vmm/
 | --- | --- | --- |
 | vmm_sys | None | Owns host resources and direct platform FFI |
 | kvm_bindings | None | Data declarations only, generated output |
-| kvm | kvm_bindings, vmm_sys | Raw slot operations internal to the trusted composition boundary |
+| kvm | kvm_bindings, vmm_sys | Holds no guest RAM. A slot is a pin that borrows a `vmm_sys` mapping |
 | vm_memory | vmm_sys | No KVM or device dependency |
 | vm_device | None | Pure range and dispatch logic |
-| machine | kvm, vm_memory, vm_device, vmm_sys | Retains backing memory, joins workers and routes exits. Holds architecture setup as a module |
+| machine | kvm, vm_memory, vm_device, vmm_sys | A layer that holds the RAM, the VM and the pins. Joins workers and routes exits. Holds architecture setup as a module |
 | vm_allocator, vm_superio | None initially | Pure range and register logic |
 | linux_loader | vm_memory | Writes through bounded initialization access |
 | event_manager | vmm_sys | Owns poll registrations and wakeups |
@@ -140,7 +140,7 @@ blood-vmm/
 
 No lower-level package imports the composition library. A downstream application such as `blood-firecracker` consumes `blood-vmm` and lives outside this workspace.
 
-The `kvm` VM owner holds the `vmm_sys` mapping behind each slot, so the slot call and the owner of its RAM share a package. [P04](../evidence/p04.md) showed a lease held outside that package could be released through the wrong VM. DESIGN-0001 has the detail. Never export an unchecked safe-looking operation to preserve a directory boundary.
+`vm_memory` owns guest RAM and `kvm` borrows it through a pin, as [ADR-0001](../adr/0001-tie-guest-ram-to-kvm-slots-with-borrowed-pins-inside-a-machine.md) decided. The pin names the `vmm_sys` mapping type, so `kvm` and `vm_memory` do not depend on each other. [P04b](../evidence/p04b.md) has the evidence and DESIGN-0001 has the detail. Never export an unchecked safe-looking operation to preserve a directory boundary.
 
 ### Wrappers
 

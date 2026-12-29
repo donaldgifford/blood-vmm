@@ -1,0 +1,10 @@
+
+pub fn refused() needs { kvm.Ledger } {
+    let vm = kvm.Vm.new(3, false)
+    let ram = kvm.Ram.new(0x10000, PAGE)
+    let res = vm.reserve(ram)
+    res.plug(0)
+    ram.free()
+    res.end(vm)
+    let _ = vm.close()
+}

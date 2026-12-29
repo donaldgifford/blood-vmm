@@ -1,0 +1,70 @@
+namespace app
+
+test "A1: a slot borrows the caller's VM and RAM" {
+    provide { kvm.Ledger.Memory } {
+        assert borrowed_slot() == 0x10000
+        assert kvm.Ledger.trace() == "set:0 delete:0 free:65536 close:3"
+    }
+}
+
+test "A2: after a failed removal the RAM goes only after the VM" {
+    provide { kvm.Ledger.Memory } {
+        assert failed_removal()
+        assert kvm.Ledger.trace() == "set:0 close:3 discard:0 free:131072"
+    }
+}
+
+test "A2: several pins over RAM held in a Vec" {
+    provide { kvm.Ledger.Memory } {
+        assert many_pins() == 2
+        assert kvm.Ledger.trace() == "set:0 set:1 delete:0 delete:1 close:3 free:65536 free:131072"
+    }
+}
+
+test "B: a guest lends RAM to another package" {
+    provide { kvm.Ledger.Memory } {
+        assert lent_region()? == 0x10010 + 2
+        assert kvm.Ledger.trace() == "set:0 set:1 close:4 free:65536 free:131072"
+    }
+}
+
+test "C: a layer owns the guest for the length of a provide" {
+    provide { kvm.Ledger.Memory } {
+        let ram = kvm.Ram.new(0x30000, PAGE)
+        provide { kvm.Machine.Live(move ram) } {
+            assert under_machine()? == 0x30011
+            assert kvm.Ledger.trace() == "set:0"
+        }
+        assert kvm.Ledger.trace() == "set:0 close:5 free:196608"
+    }
+}
+
+test "D: a worker thread borrows a window on a mapping" {
+    provide { std.tasks.PoolTasks, kvm.Ledger.Memory } {
+        assert worker_window()? == 0x40001 + 0x40002
+        assert kvm.Ledger.trace() == "free:262144"
+    }
+}
+
+test "C2: a layer holds RAM, a VM and a pin that borrows both" {
+    provide { kvm.Ledger.Memory } {
+        provide { kvm.Pinned.Live } {
+            assert kvm.Pinned.base() == 0x50000
+            assert kvm.Ledger.trace() == "set:0"
+        }
+        assert kvm.Ledger.trace() == "set:0 delete:0 close:6 free:327680"
+    }
+}
+
+test "E: slots plugged at run time over RAM reserved up front" {
+    provide { kvm.Ledger.Memory } {
+        provide { kvm.Hot.Live } {
+            assert kvm.Hot.plugged() == 0
+            kvm.Hot.plug(0)
+            kvm.Hot.plug(1)
+            assert kvm.Hot.plugged() == 2
+            assert kvm.Ledger.trace() == "set:0 set:1"
+        }
+        assert kvm.Ledger.trace() == "set:0 set:1 delete:0 delete:1 close:6 free:327680"
+    }
+}
