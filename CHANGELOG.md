@@ -27,6 +27,7 @@ this project adheres to [Semantic Versioning](https://semver.org/).
 - Record P02, P03 and P04 results and update the tracker
 - *(design)* Move slot RAM ownership into the kvm VM owner
 - Record P04b and propose ADR-0001 for guest RAM ownership
+- Accept ADR-0001 and rewrite memory ownership in the designs
 
 ### Miscellaneous Tasks
 
