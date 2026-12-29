@@ -15,6 +15,7 @@ this project adheres to [Semantic Versioning](https://semver.org/).
 - *(spikes)* Add P04b ownership variants across packages
 - *(spikes)* Add run-time slots over reserved RAM to P04b
 - *(spikes)* Add P06 exit parser and P07 first real guest
+- *(spikes)* Add P08 worker thread and guest cancellation
 
 ### Documentation
 
@@ -30,6 +31,7 @@ this project adheres to [Semantic Versioning](https://semver.org/).
 - Record P04b and propose ADR-0001 for guest RAM ownership
 - Accept ADR-0001 and rewrite memory ownership in the designs
 - Record P06 and P07 and mark C06 and kvm as Pure
+- Record P08 and mark C07, C08 and machine as Pure
 
 ### Miscellaneous Tasks
 
