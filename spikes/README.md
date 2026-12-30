@@ -21,5 +21,6 @@ their packages pass. They are rerun on every compiler upgrade.
 | [p05](p05/) | Can we open KVM and create a VM? | Yes. Reports BLOCKED without it |
 | [p06](p06/) | Can we decode exits safely? | No |
 | [p07](p07/) | Can a real guest emit a byte and halt? | Yes. Reports BLOCKED without it |
+| [p08](p08/) | Can we interrupt a busy guest? | Yes. Reports BLOCKED without it |
 
 Results are recorded under [docs/evidence](../docs/evidence/).

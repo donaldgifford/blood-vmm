@@ -41,7 +41,7 @@ created: 2026-12-24
 
 Run twelve experiments, P00–P11, that show what Blood can do at the Linux and KVM boundary. Each result updates a capability in [INV-0005](../investigation/0005-classify-each-package-as-pure-blood-or-wrapped.md), which decides whether a package is pure Blood or needs a wrapper. The first integration target is a one-vCPU guest that writes a byte and halts.
 
-P00 to P07 and P04b have passed. Records are under [docs/evidence](../evidence/README.md), and each lists where the spike differs from its task below. The other four experiments are open. [INV-0001](../investigation/0001-prepare-blood-vmm-for-phase-0.md) and [INV-0003](../investigation/0003-measure-the-linux-x8664-kvm-abi.md) hold partial local observations.
+P00 to P08 and P04b have passed. Records are under [docs/evidence](../evidence/README.md), and each lists where the spike differs from its task below. The other three experiments are open. [INV-0001](../investigation/0001-prepare-blood-vmm-for-phase-0.md) and [INV-0003](../investigation/0003-measure-the-linux-x8664-kvm-abi.md) hold partial local observations.
 
 <!--docz:objective:end-->
 
@@ -176,7 +176,7 @@ These rules apply to every experiment:
     5. Tear down using the DESIGN-0001 order. Bound each process to five seconds and fail unexpected exits.
   - Compare normalized C and Blood traces. Change the expected byte to prove the harness detects a mismatch.
   - Diagnose the C reference first if both fail.
-- [ ] **P08 • Native thread ownership and cancellation**
+- [x] **P08 • Native thread ownership and cancellation**
   - Build a worker that records the Linux thread ID at creation, setup, entry and close. Block it on a host primitive and prove a controller still makes progress.
   - Replace the P07 payload with a tight self-loop (`EB FE`). Keep a separate watchdog process.
   - Request stop before entry, around the entry race, during execution and twice in succession. Use a targeted signal and check the immediate-exit capability.
