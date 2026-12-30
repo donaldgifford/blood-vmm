@@ -1,0 +1,129 @@
+namespace app
+
+// Real KVM. `app cycles` repeats complete lifecycles in one process and
+// watches for growth. `app failed-removal` runs one lifecycle whose slot
+// removal fails, and is meant to be run in a process of its own.
+
+pub const WARMUP: u64 = 20
+pub const CYCLES: u64 = 1000
+
+/// The worker's side of a stopped lifecycle. It owns the whole machine.
+priv fn stop_worker(
+    tid: std.sync.Atomic<i32>, entered: std.sync.Atomic<u8>, stop: std.sync.Atomic<u8>, sent: std.sync.Atomic<u8>,
+) -> bool needs { kvm.Host, sys.Os, sys.Book } {
+    try {
+        provide { Machine.Live(SPIN_AT) } {
+            tid.store(kvm.thread_id(), .SeqCst)
+            loop {
+                entered.store(1, .SeqCst)
+                Machine.run_until_interrupted()?
+                if stop.load(.SeqCst) == 1 { break }
+            }
+            while sent.load(.SeqCst) == 0 { }
+            kvm.drain_stops() == 1
+        }
+    } catch {
+        std.os.Errno { .. } => false
+        kvm.WrongApi { .. } => false
+    }
+}
+
+/// One lifecycle of a guest that never halts, stopped from this thread.
+/// The worker owns the whole machine. True when it stopped as asked.
+pub fn stop_cycle(spin: u64) -> bool needs { kvm.Host, sys.Os, sys.Book, std.tasks.Tasks } {
+    let tid = std.sync.Atomic.new(0i32)
+    let entered = std.sync.Atomic.new(0u8)
+    let stop = std.sync.Atomic.new(0u8)
+    let sent = std.sync.Atomic.new(0u8)
+    scope {
+        let t = fork { stop_worker(tid, entered, stop, sent) }
+        while tid.load(.SeqCst) == 0 || entered.load(.SeqCst) == 0 { }
+        let burn: u64 = 0
+        for i in 0..spin { burn = burn + i }
+        stop.store(1, .SeqCst)
+        let sent_ok = kvm.stop(tid.load(.SeqCst)) == 0 && burn >= 0
+        sent.store(1, .SeqCst)
+        t.join_ok() && sent_ok
+    }
+}
+
+priv fn fd_count() -> u64 needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.fs_ops.walk_dir("/proc/self/fd")?.len()
+}
+
+priv fn map_count() -> u64 needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    std.sys.Fs.read_text("/proc/self/maps")?.split("\n").len()
+}
+
+priv fn audit_clean() -> bool needs { sys.Audit } {
+    sys.Audit.open_fds() == 0 && sys.Audit.live_maps() == 0 && sys.Audit.live_slots() == 0 && sys.Audit.bad_releases() == 0 && sys.Audit.dangling() == 0
+}
+
+/// Runs cycle `n`. Even cycles halt, odd cycles are stopped.
+priv fn one(n: u64) -> bool needs { kvm.Host, sys.Os, sys.Book, std.tasks.Tasks } {
+    if n % 2 == 1 { return stop_cycle((n * 7919) % 20000) }
+    try { normal_cycle()? == 0x42 } catch {
+        std.os.Errno { .. } => false
+        kvm.WrongApi { .. } => false
+    }
+}
+
+priv fn cycles() -> str needs { kvm.Host, sys.Os, sys.Book, sys.Audit, std.tasks.Tasks, std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    kvm.block_stop()
+    for n in 0..WARMUP { let _ = one(n) }
+    let fds0 = fd_count()?
+    let maps0 = map_count()?
+    let out = "baseline fds=$fds0 maps=$maps0\n"
+    let bad: u64 = 0
+    let first_bad = "none"
+    let cleanup_failures: u64 = 0
+    let workers: u64 = 0
+    let fd_max = fds0
+    let map_max = maps0
+    for n in 0..CYCLES {
+        let ok = one(n)
+        if n % 2 == 1 { workers = workers + 1 }
+        if sys.Audit.trace().contains("FAILED") { cleanup_failures = cleanup_failures + 1 }
+        sys.Audit.clear_trace()
+        if !ok || !audit_clean() {
+            bad = bad + 1
+            if first_bad == "none" { first_bad = "cycle:$n ok:$ok fds:${sys.Audit.open_fds()} maps:${sys.Audit.live_maps()} slots:${sys.Audit.live_slots()} bad_releases:${sys.Audit.bad_releases()} dangling:${sys.Audit.dangling()}" }
+        }
+        if (n + 1) % 250 == 0 {
+            let fds = fd_count()?
+            let maps = map_count()?
+            if fds > fd_max { fd_max = fds }
+            if maps > map_max { map_max = maps }
+            out = "${out}after=${n + 1} fds=$fds maps=$maps\n"
+        }
+    }
+    "${out}cycles=$CYCLES\nbad=$bad\nfirst_bad=$first_bad\ncleanup_failures=$cleanup_failures\nworkers_joined=$workers\nleftover_signals=${kvm.drain_stops()}\nfd_growth=${fd_max - fds0}\nmap_growth=${map_max - maps0}\n"
+}
+
+priv fn failed_removal() -> str needs { kvm.Host, sys.Os, sys.Book, sys.Audit } {
+    sys.Audit.fail_at(sys.AT_DELETE_SLOT, 1, 14)
+    let byte = try { normal_cycle()?.to_u64() } catch {
+        std.os.Errno { code } => 1000 + code.to_u64()
+        kvm.WrongApi { .. } => 2000
+    }
+    "byte=$byte\ntrace=${sys.Audit.trace()}\nfaults_fired=${sys.Audit.faults_fired()}\nopen_fds=${sys.Audit.open_fds()}\nlive_maps=${sys.Audit.live_maps()}\nlive_slots=${sys.Audit.live_slots()}\ndangling=${sys.Audit.dangling()}\nbad_releases=${sys.Audit.bad_releases()}\n"
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs } {
+    let args = std.os.args()
+    let what = if args.len() > 0 { args[0].clone() } else { "cycles" }
+    let text = provide { sys.Book.Memory } {
+        provide { sys.Os.Live, kvm.Host.Live } {
+            if what == "failed-removal" { failed_removal() } else {
+                provide { std.tasks.PoolTasks } {
+                    try { cycles()? } catch {
+                        std.sys.IoError { .. } => "proc_unreadable\n"
+                        std.Malformed { .. } => "proc_unreadable\n"
+                    }
+                }
+            }
+        }
+    }
+    let _ = try std.sys.Stdio.write_out(text)
+    0
+}

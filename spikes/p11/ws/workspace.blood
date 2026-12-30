@@ -1,0 +1,4 @@
+Workspace {
+    members: ["sys", "kvm", "mem", "app"]
+    toolchain: "0.0.26"
+}

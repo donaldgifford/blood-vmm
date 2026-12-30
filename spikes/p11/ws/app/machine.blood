@@ -1,0 +1,137 @@
+namespace app
+
+// The machine, shaped as ADR-0001 decided: guest RAM stays in `mem`, a
+// `kvm` pin borrows it, and a layer holds them for one `provide`.
+
+pub const RAM_LEN: u64 = 0x10000
+pub const HALT_AT: u64 = 0x1000
+pub const SPIN_AT: u64 = 0x2000
+pub const EIO: i32 = 5
+pub const EINTR: i32 = 4
+pub const MAX_EXITS: u64 = 4
+
+/// Records a failed cleanup step. Cleanup goes on after one.
+priv fn cleanup(what: str, code: i32) needs { sys.Book } {
+    if code != 0 { sys.Book.note("FAILED_$what", code.to_u64()) }
+}
+
+/// A VM and the slots installed in it. The slots borrow RAM this struct
+/// does not hold, so the RAM has to outlive it.
+pub linear struct Board { priv vm: kvm.Vm, priv pins: Vec<kvm.Pin> }
+
+priv fn discard(move p: kvm.Pin, proof: kvm.Closed) {
+    match p.discard(proof) { .Ok(_) => (), .Err(again) => discard(move again, proof) }
+}
+
+/// Removes every slot, then closes the VM. A slot whose removal failed is
+/// ended only after the VM is closed.
+priv fn board_end(move b: Board) needs { kvm.Host, sys.Book } {
+    let Board { vm, pins } = move b
+    let left: Vec<kvm.Pin> = []
+    for p in move pins {
+        match p.remove(vm) {
+            .Ok(_) => ()
+            .Err(back) => { cleanup("remove_slot", 1); left.push(move back) }
+        }
+    }
+    let proof = vm.close()
+    cleanup("close_vm", proof.code)
+    for p in move left { discard(move p, proof) }
+}
+
+priv fn board_new(k: kvm.Kvm, ram: mem.Region) -> Board from { ram } needs { kvm.Host, sys.Book } fails { std.os.Errno } {
+    let vm = k.create_vm()?
+    let pin = try { vm.pin(0, ram.gpa(), ram.mapping())? } catch {
+        std.os.Errno { code } => {
+            cleanup("close_vm", vm.close().code)
+            fail std.os.Errno { code }
+        }
+    }
+    let pins: Vec<kvm.Pin> = []
+    pins.push(move pin)
+    Board { vm: move vm, pins: move pins }
+}
+
+priv fn kvm_end(move k: kvm.Kvm) needs { kvm.Host, sys.Book } { cleanup("close_kvm", k.close()) }
+
+priv fn ram_new() -> mem.Region needs { sys.Os, sys.Book } fails { std.os.Errno } {
+    let ram = mem.Region.new(0, RAM_LEN)?
+    // mov al, 0x42; out 0xe9, al; hlt
+    let halt: Vec<u8> = [0xB0, 0x42, 0xE6, 0xE9, 0xF4]
+    // jmp $
+    let spin: Vec<u8> = [0xEB, 0xFE]
+    let loaded = try { ram.load(HALT_AT, halt)?; ram.load(SPIN_AT, spin)?; true } catch { mem.OutOfRange { .. } => false }
+    if !loaded {
+        cleanup("unmap_ram", ram.free())
+        fail std.os.Errno { code: EIO }
+    }
+    ram
+}
+
+priv fn ram_end(move r: mem.Region) needs { sys.Os, sys.Book } { cleanup("unmap_ram", r.free()) }
+
+priv fn vcpu_new(b: Board, k: kvm.Kvm, rip: u64) -> kvm.Vcpu needs { kvm.Host, sys.Os, sys.Book } fails { std.os.Errno } {
+    let v = b.vm.create_vcpu(k)?
+    try { v.configure(rip)? } catch {
+        std.os.Errno { code } => {
+            cleanup("close_vcpu", v.close())
+            fail std.os.Errno { code }
+        }
+    }
+    v
+}
+
+priv fn vcpu_end(move v: kvm.Vcpu) needs { kvm.Host, sys.Os, sys.Book } { cleanup("close_vcpu", v.close()) }
+
+pub service Machine {
+    /// Runs to the halt and returns the byte the guest wrote to port 0xe9.
+    fn run_to_halt() -> u8 fails { std.os.Errno };
+    /// Runs until something interrupts the vCPU.
+    fn run_until_interrupted() fails { std.os.Errno };
+}
+
+pub layer Machine.Live(rip: u64): Machine needs { kvm.Host, sys.Os, sys.Book } fails { std.os.Errno, kvm.WrongApi } {
+    let k: kvm.Kvm = kvm.Kvm.open()?
+    defer kvm_end(move k)
+    let ram: mem.Region = ram_new()?
+    defer ram_end(move ram)
+    let board: Board = board_new(k, ram)?
+    defer board_end(move board)
+    let vcpu: kvm.Vcpu = vcpu_new(board, k, rip)?
+    defer vcpu_end(move vcpu)
+
+    fn run_to_halt() -> u8 fails { std.os.Errno } {
+        let byte: u8 = 0
+        for _ in 0..MAX_EXITS {
+            match vcpu.run()? {
+                .Out { port, value } => {
+                    let code = sys.Book.fault(sys.AT_DISPATCH)
+                    if code != 0 { fail std.os.Errno { code } }
+                    if port == 0xE9 { byte = value }
+                }
+                .Halt => return byte
+                .Interrupted => fail std.os.Errno { code: EINTR }
+                .Other { .. } => fail std.os.Errno { code: EIO }
+                .Malformed => fail std.os.Errno { code: EIO }
+            }
+        }
+        fail std.os.Errno { code: EIO }
+    }
+
+    fn run_until_interrupted() fails { std.os.Errno } {
+        loop {
+            match vcpu.run()? {
+                .Interrupted => return
+                .Out { .. } => ()
+                .Halt => fail std.os.Errno { code: EIO }
+                .Other { .. } => fail std.os.Errno { code: EIO }
+                .Malformed => fail std.os.Errno { code: EIO }
+            }
+        }
+    }
+}
+
+/// One complete lifecycle of a guest that halts.
+pub fn normal_cycle() -> u8 needs { kvm.Host, sys.Os, sys.Book } fails { std.os.Errno, kvm.WrongApi } {
+    provide { Machine.Live(HALT_AT) } { Machine.run_to_halt()? }
+}

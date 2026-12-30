@@ -107,7 +107,9 @@ All from [P04b](../evidence/p04b.md), three packages, Blood 0.0.26, development 
 
 - The host service from P04, with its key and its fake layer, is unchanged.
 - DESIGN-0001 and DESIGN-0002 describe this ownership as of acceptance.
-- P04b used stand-ins: no memory was mapped and no KVM call was made. P11 must repeat the lifecycle on real KVM, and P08 must show a vCPU worker blocking in `KVM_RUN` while holding a window.
+- P04b used stand-ins: no memory was mapped and no KVM call was made. [P11](../evidence/p11.md) has since built this shape with real owners in four packages and run 1,000 lifecycles on real KVM.
+- P11 refined point 5. One linear value holds the VM and its pins, and one function ends them, so a pin whose removal failed can be ended with the proof from that VM's close. A separate `defer` per pin cannot do that.
+- A machine layer runs on a worker thread only when its `provide` is inside a function the `fork` calls. Written directly in the `fork` block it is refused.
 
 <!--docz:neutral:end-->
 <!--docz:consequences:end-->

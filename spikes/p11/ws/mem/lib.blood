@@ -1,0 +1,31 @@
+namespace mem
+
+// Guest RAM. This package owns the mapping and adds guest addressing. It
+// does not depend on `kvm`.
+
+@derive(Copy, Eq, Show)
+pub struct OutOfRange { pub gpa: u64 }
+
+/// One region of guest RAM.
+pub linear struct Region { priv map: sys.Mapping, priv gpa: u64 }
+
+pub fn Region.new(gpa: u64, len: u64) -> Region needs { sys.Os } fails { std.os.Errno } {
+    Region { map: sys.Mapping.anonymous(len)?, gpa }
+}
+
+pub fn Region.gpa(r: Region) -> u64 { r.gpa }
+
+/// Lends the mapping, for a slot to borrow.
+pub fn Region.mapping(r: Region) -> view sys.Mapping { r.map }
+
+/// Copies `data` to a guest address inside this region.
+pub fn Region.load(r: Region, gpa: u64, data: [u8]) needs { sys.Os } fails { OutOfRange } {
+    if gpa < r.gpa { fail OutOfRange { gpa } }
+    try { r.map.write(gpa - r.gpa, data)? } catch { sys.OutOfRange { .. } => fail OutOfRange { gpa } }
+}
+
+/// Returns the error number when the host refuses, or zero.
+pub fn Region.free(move r: Region) -> i32 needs { sys.Os } {
+    let Region { map, .. } = move r
+    map.free()
+}

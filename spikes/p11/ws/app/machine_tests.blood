@@ -1,0 +1,121 @@
+namespace app
+
+priv const ENOMEM: i32 = 12
+priv const EFAULT: i32 = 14
+
+/// Runs one cycle and returns the error number, or zero.
+priv fn cycle_code() -> i32 needs { kvm.Host, sys.Os, sys.Book } {
+    try { let _ = normal_cycle()?; 0 } catch {
+        std.os.Errno { code } => code
+        kvm.WrongApi { .. } => -1
+    }
+}
+
+/// Nothing is left and nothing was released twice or too early.
+priv fn clean() -> bool needs { sys.Audit } {
+    sys.Audit.open_fds() == 0 && sys.Audit.live_maps() == 0 && sys.Audit.live_slots() == 0 && sys.Audit.bad_releases() == 0 && sys.Audit.dangling() == 0
+}
+
+test "a clean cycle releases in the design order" {
+    provide { sys.Book.Memory } {
+        provide { sys.Os.Fake, kvm.Host.Fake } {
+            assert normal_cycle()? == 0x42
+            assert sys.Audit.trace() == "open:101 map:65536 vm:102 set:0 vcpu:103 map_run:103 configure:4096 run:1 run:2 unmap:8192 close:103 delete:0 close:102 unmap:65536 close:101"
+            assert clean()
+        }
+    }
+}
+
+test "a failure at each acquisition point leaves nothing behind" {
+    for point in [sys.AT_OPEN, sys.AT_API, sys.AT_CREATE_VM, sys.AT_MAP_RAM, sys.AT_SET_SLOT, sys.AT_CREATE_VCPU, sys.AT_MAP_RUN, sys.AT_CONFIGURE, sys.AT_RUN, sys.AT_DISPATCH] {
+        provide { sys.Book.Memory } {
+            provide { sys.Os.Fake, kvm.Host.Fake } {
+                sys.Audit.fail_at(point, 1, ENOMEM)
+                assert cycle_code() == ENOMEM
+                assert sys.Audit.faults_fired() == 1
+                assert clean()
+                assert !sys.Audit.trace().contains("FAILED")
+            }
+        }
+    }
+}
+
+test "a failure on the second run leaves nothing behind" {
+    provide { sys.Book.Memory } {
+        provide { sys.Os.Fake, kvm.Host.Fake } {
+            sys.Audit.fail_at(sys.AT_RUN, 2, EFAULT)
+            assert cycle_code() == EFAULT
+            assert clean()
+        }
+    }
+}
+
+test "a failed slot removal closes the VM before the RAM is unmapped" {
+    provide { sys.Book.Memory } {
+        provide { sys.Os.Fake, kvm.Host.Fake } {
+            sys.Audit.fail_at(sys.AT_DELETE_SLOT, 1, EFAULT)
+            assert cycle_code() == 0
+            assert sys.Audit.trace() == "open:101 map:65536 vm:102 set:0 vcpu:103 map_run:103 configure:4096 run:1 run:2 unmap:8192 close:103 FAILED_remove_slot:1 close:102 unmap:65536 close:101"
+            assert clean()
+        }
+    }
+}
+
+test "a failed unmap of the run page is reported and the rest is released" {
+    provide { sys.Book.Memory } {
+        provide { sys.Os.Fake, kvm.Host.Fake } {
+            sys.Audit.fail_at(sys.AT_UNMAP, 1, EFAULT)
+            assert cycle_code() == 0
+            assert sys.Audit.trace().contains("FAILED_close_vcpu:14")
+            assert sys.Audit.live_maps() == 1
+            assert sys.Audit.open_fds() == 0 && sys.Audit.live_slots() == 0 && sys.Audit.dangling() == 0 && sys.Audit.bad_releases() == 0
+        }
+    }
+}
+
+test "a failed unmap of the RAM is reported and the rest is released" {
+    provide { sys.Book.Memory } {
+        provide { sys.Os.Fake, kvm.Host.Fake } {
+            sys.Audit.fail_at(sys.AT_UNMAP, 2, EFAULT)
+            assert cycle_code() == 0
+            assert sys.Audit.trace().contains("FAILED_unmap_ram:14")
+            assert sys.Audit.live_maps() == 1
+            assert sys.Audit.open_fds() == 0 && sys.Audit.live_slots() == 0 && sys.Audit.dangling() == 0
+        }
+    }
+}
+
+test "a failed close at each descriptor is reported and nothing else leaks" {
+    for nth in [1u64, 2, 3] {
+        provide { sys.Book.Memory } {
+            provide { sys.Os.Fake, kvm.Host.Fake } {
+                sys.Audit.fail_at(sys.AT_CLOSE, nth, EFAULT)
+                assert cycle_code() == 0
+                assert sys.Audit.trace().contains("FAILED_close")
+                assert sys.Audit.open_fds() == 1
+                assert sys.Audit.live_maps() == 0 && sys.Audit.dangling() == 0 && sys.Audit.bad_releases() == 0
+            }
+        }
+    }
+}
+
+test "a wrong API version closes the device" {
+    provide { sys.Book.Memory } {
+        provide { sys.Os.Fake, kvm.Host.Fake } {
+            sys.Audit.fail_at(sys.AT_API, 1, ENOMEM)
+            assert cycle_code() == ENOMEM
+            assert sys.Audit.trace() == "open:101 close:101"
+        }
+    }
+}
+
+test "fifty cycles leave nothing and repeat exactly" {
+    provide { sys.Book.Memory } {
+        provide { sys.Os.Fake, kvm.Host.Fake } {
+            for _ in 0..50 {
+                assert normal_cycle()? == 0x42
+                assert clean()
+            }
+        }
+    }
+}

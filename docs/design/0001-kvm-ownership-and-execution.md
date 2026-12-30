@@ -126,7 +126,7 @@ Four packages share the work, as [ADR-0001](../adr/0001-tie-guest-ram-to-kvm-slo
 
 The first plan gave `machine` a lease that tied a region to a slot. [P04](../evidence/p04.md) tried a lease that held no borrow. It could be handed to the wrong VM, which leaked its RAM, so P04 moved the RAM into the VM. [P04b](../evidence/p04b.md) then showed that a value with a borrowed view ties RAM to a slot across packages, which keeps the owners apart safely. The alternative it also proved, where the VM owns the RAM and lends views, is the fallback recorded in the ADR.
 
-P04b used stand-ins: one RAM type, no mapped memory and no KVM call. The chain from a `vm_memory` region through a `vmm_sys` mapping to a `kvm` pin is first exercised when those packages are built. P11 repeats the lifecycle on real KVM.
+P04b used stand-ins. [P11](../evidence/p11.md) then built the chain with real owners: a region lends its mapping, a pin borrows it, and 1,000 lifecycles on real KVM left nothing behind. In P11 one linear value holds the VM and its pins, so a pin whose removal failed is ended after that VM closes.
 
 1. Allocate anonymous writable RAM and initialize the payload before running.
 2. Install the slot and take the pin. If the kernel refuses, no pin exists and the RAM is released as usual.

@@ -1,0 +1,4 @@
+
+pub fn refused() -> i32 needs { sys.Os } {
+    sys.Os.unmap(sys.Key { sealed: 0 }, 0x1000, 4096)
+}

@@ -1,0 +1,147 @@
+namespace kvm
+
+pub const API_VERSION: i32 = 12
+
+@derive(Copy, Eq, Show)
+pub struct WrongApi { pub got: i32 }
+
+/// The KVM device.
+pub linear struct Kvm { priv fd: i32 }
+
+pub fn Kvm.open() -> Kvm needs { Host } fails { std.os.Errno, WrongApi } {
+    let fd = Host.open_kvm(key())?
+    let k = Kvm { fd }
+    errdefer { let _ = Kvm.close(move k) }
+    let got = Host.api_version(key(), k.fd)?
+    if got != API_VERSION { fail WrongApi { got } }
+    k
+}
+
+/// Returns the error number when the host refuses, or zero.
+pub fn Kvm.close(move k: Kvm) -> i32 needs { Host } {
+    let Kvm { fd } = move k
+    Host.close(key(), fd)
+}
+
+/// A VM descriptor. It holds no guest RAM.
+pub linear struct Vm { priv fd: i32 }
+
+pub fn Kvm.create_vm(k: Kvm) -> Vm needs { Host } fails { std.os.Errno } {
+    Vm { fd: Host.create_vm(key(), k.fd)? }
+}
+
+/// Proof that one VM is gone. Only `Vm.close` makes one. `code` is the
+/// error number from the close, or zero.
+@derive(Copy)
+pub struct Closed { priv fd: i32, pub code: i32 }
+
+pub fn Vm.close(move vm: Vm) -> Closed needs { Host } {
+    let Vm { fd } = move vm
+    Closed { fd, code: Host.close(key(), fd) }
+}
+
+/// A registered slot. It borrows the RAM behind it, so that RAM cannot be
+/// moved or released while the pin exists.
+pub linear struct Pin { priv ram: view sys.Mapping, priv vm_fd: i32, priv slot: u32 }
+
+pub fn Vm.pin(vm: Vm, slot: u32, gpa: u64, ram: sys.Mapping) -> Pin from { ram } needs { Host } fails { std.os.Errno } {
+    let code = Host.set_slot(key(), vm.fd, slot, gpa, ram.len(), ram.span().addr())
+    if code != 0 { fail std.os.Errno { code } }
+    Pin { ram, vm_fd: vm.fd, slot }
+}
+
+/// Removes the slot. Gives the pin back when the kernel refuses or the VM
+/// is the wrong one.
+pub fn Pin.remove(move p: Pin, vm: Vm) -> Result<(), Pin> needs { Host } {
+    if p.vm_fd != vm.fd { return .Err(move p) }
+    if Host.set_slot(key(), vm.fd, p.slot, 0, 0, 0) != 0 { return .Err(move p) }
+    let Pin { .. } = move p
+    .Ok(())
+}
+
+/// Ends a pin whose removal failed. It needs proof that the pin's VM is
+/// closed, because only then does the kernel hold no reference to the RAM.
+pub fn Pin.discard(move p: Pin, proof: Closed) -> Result<(), Pin> {
+    if p.vm_fd != proof.fd { return .Err(move p) }
+    let Pin { .. } = move p
+    .Ok(())
+}
+
+/// What the vCPU did. Payloads are copied out of the run page.
+@derive(Copy, Eq, Show)
+pub enum Exit {
+    Out { port: u16, value: u8 },
+    Halt,
+    Interrupted,
+    Other { reason: u32 },
+    Malformed,
+}
+
+/// A vCPU descriptor and its run page.
+pub linear struct Vcpu { priv fd: i32, priv page: sys.Mapping }
+
+pub fn Vm.create_vcpu(vm: Vm, k: Kvm) -> Vcpu needs { Host, sys.Os } fails { std.os.Errno } {
+    let len = Host.run_len(key(), k.fd)?
+    let fd = Host.create_vcpu(key(), vm.fd)?
+    let page = try { sys.Mapping.shared(fd, len)? } catch {
+        std.os.Errno { code } => {
+            let _ = Host.close(key(), fd)
+            fail std.os.Errno { code }
+        }
+    }
+    Vcpu { fd, page: move page }
+}
+
+pub fn Vcpu.configure(v: Vcpu, rip: u64) needs { Host } fails { std.os.Errno } {
+    Host.configure(key(), v.fd, rip)?
+}
+
+priv fn le(v: Vcpu, at: u64, bytes: u64) -> u64 needs { sys.Os } fails { sys.OutOfRange } {
+    let buf: Vec<u8> = [0, 0, 0, 0, 0, 0, 0, 0]
+    v.page.read(at, mut buf[0..bytes])?
+    let out: u64 = 0
+    for i in 0..bytes { out = out | (buf[i].to_u64() << (8 * i)) }
+    out
+}
+
+priv fn decode(v: Vcpu) -> Exit needs { sys.Os } fails { sys.OutOfRange } {
+    let reason = le(v, RUN_EXIT_REASON, 4)?.to_u32()
+    if reason == 5 { return .Halt }
+    if reason != KVM_EXIT_IO { return .Other { reason } }
+    let direction = le(v, 32, 1)?
+    let width = le(v, 33, 1)?
+    let count = le(v, 36, 4)?
+    if direction != 1 || width != 1 || count != 1 { return .Malformed }
+    .Out { port: le(v, 34, 2)?.to_u16(), value: le(v, le(v, 40, 8)?, 1)?.to_u8() }
+}
+
+/// Enters the guest and reports the next exit.
+pub fn Vcpu.run(v: Vcpu) -> Exit needs { Host, sys.Os } fails { std.os.Errno } {
+    let code = Host.run(key(), v.fd)
+    if code == EINTR { return .Interrupted }
+    if code != 0 { fail std.os.Errno { code } }
+    try { decode(v)? } catch { sys.OutOfRange { .. } => .Malformed }
+}
+
+/// Unmaps the run page, then closes the descriptor. Returns the first
+/// error number, or zero.
+pub fn Vcpu.close(move v: Vcpu) -> i32 needs { Host, sys.Os } {
+    let Vcpu { fd, page } = move v
+    let unmapped = page.free()
+    let closed = Host.close(key(), fd)
+    if unmapped != 0 { unmapped } else { closed }
+}
+
+/// Blocks the stop signal in this thread and every thread it starts later.
+/// Call it once, before any worker exists.
+pub fn block_stop() needs { Host } { Host.block_stop(key()) }
+
+/// This thread's ID, for `stop`.
+pub fn thread_id() -> i32 needs { Host } { Host.tid(key()) }
+
+/// Sends the stop signal to one thread. A vCPU running there returns
+/// `Interrupted`.
+pub fn stop(tid: i32) -> i32 needs { Host } { Host.kick(key(), tid) }
+
+/// Takes any stop signal still pending for this thread.
+pub fn drain_stops() -> u64 needs { Host } { Host.drain(key()) }

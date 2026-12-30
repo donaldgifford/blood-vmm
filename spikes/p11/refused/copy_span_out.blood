@@ -1,0 +1,7 @@
+
+pub fn refused() -> u64 needs { sys.Os } fails { std.os.Errno } {
+    let ram = mem.Region.new(0, RAM_LEN)?
+    let stolen = ram.mapping().span().to_owned()
+    let _ = ram.free()
+    stolen.addr()
+}

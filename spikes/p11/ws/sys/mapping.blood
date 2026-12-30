@@ -1,0 +1,139 @@
+namespace sys
+
+pub const PROT_READ: i32 = 1
+pub const PROT_WRITE: i32 = 2
+pub const MAP_SHARED: i32 = 1
+pub const MAP_PRIVATE: i32 = 2
+pub const MAP_ANONYMOUS: i32 = 0x20
+pub const EINVAL: i32 = 22
+
+/// Proof that a call comes from this package.
+@derive(Copy)
+pub struct Key { priv sealed: u8 }
+
+priv fn key() -> Key { Key { sealed: 0 } }
+
+/// Memory calls. Public so other packages can name it in `needs`. Keyed so
+/// only this package can call it.
+pub shareable service Os {
+    fn map_anon(key: Key, len: u64) -> u64 fails { std.os.Errno };
+    fn map_fd(key: Key, fd: i32, len: u64) -> u64 fails { std.os.Errno };
+    fn unmap(key: Key, addr: u64, len: u64) -> i32;
+    fn read(key: Key, addr: u64, mut out: [u8]);
+    fn write(key: Key, addr: u64, data: [u8]);
+}
+
+priv shareable extern service Raw {
+    fn mmap(addr: u64, len: u64, prot: i32, flags: i32, fd: i32, offset: i64) -> i64 fails { std.os.Errno } = "mmap";
+    fn munmap(addr: u64, len: u64) -> i32 fails { std.os.Errno } = "munmap";
+    // A shareable layer cannot hold `std.Unsafe`, so bytes move through libc.
+    fn copy_out(@ptr mut dest: [u8], src: u64, n: u64) -> u64 = "memcpy";
+    fn copy_in(dest: u64, @ptr src: [u8], n: u64) -> u64 = "memcpy";
+}
+
+priv fn refuse(point: u8) needs { Book } fails { std.os.Errno } {
+    let code = Book.fault(point)
+    if code != 0 { fail std.os.Errno { code } }
+}
+
+pub layer Os.Live: Os needs { Raw, Book } {
+    fn map_anon(key: Key, len: u64) -> u64 fails { std.os.Errno } {
+        refuse(AT_MAP_RAM)?
+        let addr = Raw.mmap(0, len, PROT_READ + PROT_WRITE, MAP_PRIVATE + MAP_ANONYMOUS, -1, 0)?.to_u64()
+        Book.mapped(addr, len, -1)
+        addr
+    }
+    fn map_fd(key: Key, fd: i32, len: u64) -> u64 fails { std.os.Errno } {
+        refuse(AT_MAP_RUN)?
+        let addr = Raw.mmap(0, len, PROT_READ + PROT_WRITE, MAP_SHARED, fd, 0)?.to_u64()
+        Book.mapped(addr, len, fd)
+        addr
+    }
+    fn unmap(key: Key, addr: u64, len: u64) -> i32 {
+        let code = Book.fault(AT_UNMAP)
+        if code != 0 { return code }
+        let got = try { let _ = Raw.munmap(addr, len)?; 0 } catch { std.os.Errno { code } => code }
+        if got == 0 { Book.unmapped(addr, len) }
+        got
+    }
+    fn read(key: Key, addr: u64, mut out: [u8]) { let _ = Raw.copy_out(mut out, addr, out.len()) }
+    fn write(key: Key, addr: u64, data: [u8]) { let _ = Raw.copy_in(addr, data, data.len()) }
+}
+
+pub layer Os.Fake: Os needs { Book } {
+    fn map_anon(key: Key, len: u64) -> u64 fails { std.os.Errno } {
+        refuse(AT_MAP_RAM)?
+        let addr = Book.next_addr(len)
+        Book.mapped(addr, len, -1)
+        Book.note("map", len)
+        addr
+    }
+    fn map_fd(key: Key, fd: i32, len: u64) -> u64 fails { std.os.Errno } {
+        refuse(AT_MAP_RUN)?
+        let addr = Book.next_addr(len)
+        Book.mapped(addr, len, fd)
+        Book.note("map_run", fd.to_u64())
+        addr
+    }
+    fn unmap(key: Key, addr: u64, len: u64) -> i32 {
+        let code = Book.fault(AT_UNMAP)
+        if code != 0 { return code }
+        Book.unmapped(addr, len)
+        Book.note("unmap", len)
+        0
+    }
+    fn read(key: Key, addr: u64, mut out: [u8]) { for i in 0..out.len() { out[i] = Book.peek(addr + i) } }
+    fn write(key: Key, addr: u64, data: [u8]) { for i in 0..data.len() { Book.poke(addr + i, data[i]) } }
+}
+
+@derive(Copy, Eq, Show)
+pub struct OutOfRange { pub at: u64 }
+
+/// Where a mapping is. A worker may borrow it. Sealed so it cannot be
+/// copied out of its mapping.
+pub struct Span { priv addr: u64, priv len: u64, priv seal: std.sync.Atomic<u8> }
+
+pub fn Span.addr(s: Span) -> u64 { s.addr }
+
+pub fn Span.len(s: Span) -> u64 { s.len }
+
+/// An owned mapping.
+pub linear struct Mapping { priv span: Span }
+
+priv fn own(addr: u64, len: u64) -> Mapping {
+    Mapping { span: Span { addr, len, seal: std.sync.Atomic.new(0) } }
+}
+
+pub fn Mapping.anonymous(len: u64) -> Mapping needs { Os } fails { std.os.Errno } {
+    if len == 0 { fail std.os.Errno { code: EINVAL } }
+    own(Os.map_anon(key(), len)?, len)
+}
+
+/// A shared mapping of a descriptor, the shape of a vCPU run page.
+pub fn Mapping.shared(fd: i32, len: u64) -> Mapping needs { Os } fails { std.os.Errno } {
+    if len == 0 { fail std.os.Errno { code: EINVAL } }
+    own(Os.map_fd(key(), fd, len)?, len)
+}
+
+pub fn Mapping.span(m: Mapping) -> view Span { m.span }
+
+pub fn Mapping.len(m: Mapping) -> u64 { m.span.len }
+
+/// Copies `out.len()` bytes out of the mapping, starting at `at`.
+pub fn Mapping.read(m: Mapping, at: u64, mut out: [u8]) needs { Os } fails { OutOfRange } {
+    if at > m.span.len || out.len() > m.span.len - at { fail OutOfRange { at } }
+    Os.read(key(), m.span.addr + at, mut out)
+}
+
+/// Copies `data` into the mapping, starting at `at`.
+pub fn Mapping.write(m: Mapping, at: u64, data: [u8]) needs { Os } fails { OutOfRange } {
+    if at > m.span.len || data.len() > m.span.len - at { fail OutOfRange { at } }
+    Os.write(key(), m.span.addr + at, data)
+}
+
+/// Unmaps. Returns the error number when the host refuses. The owner is
+/// consumed either way: after a failed unmap nothing more can be done.
+pub fn Mapping.free(move m: Mapping) -> i32 needs { Os } {
+    let Mapping { span } = move m
+    Os.unmap(key(), span.addr, span.len)
+}
