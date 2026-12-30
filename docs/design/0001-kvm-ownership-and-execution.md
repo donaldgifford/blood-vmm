@@ -267,7 +267,7 @@ There is nothing to migrate. Capabilities arrive in this order, each behind its 
 - A layer's operations cannot change plain layer state. Which machine state needs a `Shared<Mutex<T>>`, and does that cost anything on the exit path?
 - Does the sealed span hold up once windows read and write bytes from a vCPU thread? P04b only translated addresses from a pool task.
 - Can Blood keep a worker on one native thread while it blocks in `KVM_RUN`?
-- Which stop path is primary? The KVM API documents two. A handler can set `immediate_exit`. Or a signal can stay blocked in the thread and be unblocked only during `KVM_RUN` with `KVM_SET_SIGNAL_MASK`, which returns `EINTR` without delivering the signal. [P08](../evidence/p08.md) proved the second in Blood and did not try the first, which needs state a handler can reach and Blood has no mutable globals. The kernel documentation notes the mask path scales worse with many vCPUs. The choice is not yet recorded in an ADR.
+- Which stop path is primary? The KVM API documents two. A handler can set `immediate_exit`. Or a signal can stay blocked in the thread and be unblocked only during `KVM_RUN` with `KVM_SET_SIGNAL_MASK`, which returns `EINTR` without delivering the signal. [P08](../evidence/p08.md) proved the second in Blood and did not try the first, which needs state a handler can reach and Blood has no mutable globals. The kernel documentation notes the mask path scales worse with many vCPUs. [ADR-0002](../adr/0002-stop-a-running-vcpu-with-a-blocked-signal-and-the-kvm-signal.md) proposes the mask path and is not yet accepted.
 - Which host operations need a wrapper? INV-0005 tracks the answer per capability.
 
 <!--docz:open-questions:end-->
