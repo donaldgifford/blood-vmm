@@ -1,0 +1,7 @@
+namespace consumer
+
+// A counter built by hand could report a clean teardown that was not.
+pub fn forge_teardown() -> u64 {
+    let t = machine.Teardown { failed: std.sync.Atomic.new(0u64) }
+    t.failed()
+}

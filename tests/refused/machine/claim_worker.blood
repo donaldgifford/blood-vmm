@@ -1,0 +1,6 @@
+namespace consumer
+
+// Only `machine.run` may publish a thread as the worker a stop targets.
+pub fn claim_worker(stop: machine.StopHandle) needs { kvm.Host } {
+    machine.enter(stop)
+}

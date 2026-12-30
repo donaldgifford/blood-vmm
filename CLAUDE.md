@@ -10,7 +10,7 @@ A Blood implementation of rust-vmm and the low-level packages it needs. Part of 
 - **What we are building and why:** `docs/rfc/`. An RFC states intent. It does not choose wrappers.
 - **Decisions, including every wrapper:** `docs/adr/`.
 - **Which package is pure Blood, wrapped or blocked:** INV-0005 in `docs/investigation/`.
-- **The packages:** `pkg/`, in the workspace at the repository root. Their gate is `tests/run.sh`, with misuse cases in `tests/refused/` and the C oracle in `tests/conformance/`.
+- **The packages:** `pkg/`, in the workspace at the repository root, with a guest that uses them in `examples/`. Their gate is `tests/run.sh`, with misuse cases in `tests/refused/` and the C checks in `tests/conformance/`.
 - **Experiments and their records:** `docs/impl/`, `spikes/`, `docs/evidence/`.
 - **Document tooling:** `docz` through `mise exec -- docz`. Run `docz update` after editing a document.
 

@@ -1,0 +1,41 @@
+namespace machine
+
+/// Asks a running vCPU to stop, from any thread. It holds a flag and the
+/// worker's thread ID. It does not hold the vCPU, its descriptor or its run
+/// page.
+///
+/// The signal only wakes the worker. The flag is what stops it, so a stop
+/// asked before the worker starts, or between two runs, is not lost.
+pub struct StopHandle { priv flag: std.sync.Atomic<u8>, priv tid: std.sync.Atomic<i32>, priv signal: kvm.StopSignal }
+
+/// Makes a handle for one worker. `signal` comes from `kvm.StopSignal.block`,
+/// called before any thread started.
+pub fn StopHandle.new(signal: kvm.StopSignal) -> StopHandle {
+    StopHandle { flag: std.sync.Atomic.new(0u8), tid: std.sync.Atomic.new(0i32), signal }
+}
+
+/// Asks the worker to stop. Returns zero, or the error number from sending
+/// the signal. The flag is set either way.
+pub fn StopHandle.request(s: StopHandle) -> i32 needs { kvm.Host } {
+    s.flag.store(1, .SeqCst)
+    let tid = s.tid.load(.SeqCst)
+    if tid == 0 { return 0 }
+    s.signal.send(tid)
+}
+
+pub fn StopHandle.requested(s: StopHandle) -> bool { s.flag.load(.SeqCst) == 1 }
+
+/// The worker is about to run. Takes any signal left from an earlier run
+/// on this thread, then publishes the thread ID.
+priv fn enter(s: StopHandle) needs { kvm.Host } {
+    let _ = s.signal.take()
+    s.tid.store(kvm.thread_id(), .SeqCst)
+}
+
+/// The worker has stopped running. Returns how many stop signals were
+/// pending. One may still arrive after this, from a request that read the
+/// thread ID first. The next `enter` on this thread takes it.
+priv fn leave(s: StopHandle) -> u64 needs { kvm.Host } {
+    s.tid.store(0, .SeqCst)
+    s.signal.take()
+}

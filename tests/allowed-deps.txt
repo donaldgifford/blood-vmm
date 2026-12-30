@@ -9,6 +9,7 @@ machine kvm
 machine vm_memory
 machine vm_device
 machine vmm_sys
+machine kvm_bindings
 linux_loader vm_memory
 event_manager vmm_sys
 virtio_queue virtio_bindings
@@ -21,3 +22,11 @@ blood_vmm machine
 
 # Test packages.
 kvm_abi kvm_bindings
+
+# Examples. They may use any package.
+hello_guest machine
+hello_guest kvm
+hello_guest kvm_bindings
+hello_guest vm_device
+hello_guest vm_memory
+hello_guest vmm_sys

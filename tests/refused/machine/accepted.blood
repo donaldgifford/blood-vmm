@@ -1,0 +1,32 @@
+namespace consumer
+
+priv layer Devices.Quiet: vm_device.Devices {
+    fn read(device: u32, offset: u64, mut data: [u8]) { for i in 0..data.len() { data[i] = 0 } }
+    fn write(device: u32, offset: u64, data: [u8]) { }
+}
+
+priv fn buses() -> machine.Buses fails { vm_device.BadRange } {
+    let b = machine.Buses.new()
+    b.ports.register(0xE9, 1, 0)?
+    b
+}
+
+/// 0 when the guest halted.
+priv fn boot(stop: machine.StopHandle) -> i32 needs { machine.Machine } fails { std.os.Errno, vm_memory.OutOfRange, kvm.BadExit, vm_device.BadRange } {
+    machine.Machine.load(0x1000, [0xF4])?
+    if machine.Machine.run(0, .RealMode { entry: 0x1000 }, buses()?, stop)? == .Halted { 0 } else { 1 }
+}
+
+priv fn session(stop: machine.StopHandle, t: machine.Teardown) -> i32 needs { kvm.Host, vmm_sys.Os } fails { std.os.Errno, kvm.WrongApi, vm_memory.BadRegion, vm_memory.OutOfRange, kvm.BadExit, vm_device.BadRange } {
+    provide { Devices.Quiet } {
+        provide { machine.Machine.Up([machine.Ram { gpa: 0, len: 0x4000 }], t) } { boot(stop)? }
+    }
+}
+
+pub fn accepted() -> i32 needs { kvm.Host, vmm_sys.Os } fails { std.os.Errno, kvm.WrongApi, vm_memory.BadRegion, vm_memory.OutOfRange, kvm.BadExit, vm_device.BadRange } {
+    let sig = kvm.StopSignal.block(10)?
+    let t = machine.Teardown.new()
+    let stop = machine.StopHandle.new(sig)
+    let code = session(stop, t)?
+    code + stop.request() + t.failed().to_i32()
+}

@@ -3,6 +3,7 @@
 # `accepted` is the control: correct use, which must pass the check.
 accepted ok
 call_host_directly privacy_violation
+close_vm_while_vcpu_lives live_view `vm` while view `v` borrows it
 close_vcpu_while_reply_owed live_view move `v` while view `step` borrows it
 drop_pin live_view move `ram` while view `pin` borrows it
 drop_reply linear_not_consumed

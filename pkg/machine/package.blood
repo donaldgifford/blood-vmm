@@ -1,0 +1,11 @@
+Package {
+    name: "machine"
+    version: "0.1.0"
+    deps: [
+        Dep { name: "vmm_sys", allow_ffi: true },
+        Dep { name: "kvm_bindings" },
+        Dep { name: "kvm", allow_ffi: true },
+        Dep { name: "vm_memory", allow_ffi: true },
+        Dep { name: "vm_device" },
+    ]
+}

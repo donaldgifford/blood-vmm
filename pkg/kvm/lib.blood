@@ -52,8 +52,9 @@ pub fn Vm.set_tss_addr(vm: Vm, addr: u64) needs { Host } fails { std.os.Errno } 
     Host.set_tss_addr(key(), vm.fd.raw(), addr)?
 }
 
-/// Proof that one VM is gone. Only `Vm.close` makes one. `code` is the
-/// error number from the close, or zero.
+/// Proof that one VM is gone. Only `Vm.close` makes one, and it cannot be
+/// called while a vCPU of that VM exists. `code` is the error number from
+/// the close, or zero.
 @derive(Copy)
 pub struct Closed { priv fd: i32, pub code: i32 }
 

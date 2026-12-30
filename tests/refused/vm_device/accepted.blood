@@ -1,0 +1,9 @@
+namespace consumer
+
+pub fn accepted() -> u64 fails { vm_device.BadRange, vm_device.Unclaimed } {
+    let b = vm_device.Bus.new()
+    b.register(0x3F8, 8, 1)?
+    b.register(0xE9, 1, 2)?
+    let hit = b.find(0x3FC, 4)?
+    hit.offset + hit.device.to_u64() + b.count()
+}

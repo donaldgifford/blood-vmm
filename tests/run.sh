@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 #
-# Package gate: everything `just test-pkg` checks for the packages under pkg/.
+# Package gate: everything `just test-pkg` checks for the packages under pkg/
+# and the example under examples/.
 #
 #   1. Every test passes in the development and release profiles.
 #   2. No package uses a package that tests/allowed-deps.txt does not list.
@@ -8,10 +9,18 @@
 #      compiler with the diagnostic its cases.txt names.
 #   4. Each planted defect below makes the tests fail. A defect the tests
 #      accept means the tests do not cover it.
+#   5. The kernel still keeps a VM alive behind an open vCPU, which is what
+#      the vCPU's borrow of its VM guards against.
+#   6. The guest example prints what the P07 C reference prints, and runs
+#      1,000 machines in one process with nothing left behind, as P11 did.
 #
 # Tests named "linux:" call the host. Tests tagged `kvm` need a /dev/kvm this
 # user can open. Without one they are left out, the defects that only they
-# can catch are skipped, and the result says so.
+# can catch are skipped, steps 5 and 6 are skipped, and the result says so.
+#
+# A defect marked `kvm:` can be caught only by a KVM test. One marked
+# `fake:` is run without the KVM tests, because with them it would spin a
+# guest that nothing can stop.
 
 set -euo pipefail
 
@@ -50,10 +59,29 @@ readonly DEFECTS=(
   "wrapping range accepted|pkg/vm_memory/region.blood|s/if len > MAX - gpa { fail/if len > MAX { fail/"
   "range check ignores the length|pkg/vm_memory/region.blood|s/ \&\& len <= r.map.len() - (gpa - r.gpa)$//"
   "write goes to the first region|pkg/vm_memory/memory.blood|s/m.regions\[find(m, gpa, data.len())?\].write(gpa, data)?/let _ = find(m, gpa, data.len())?; m.regions[0].write(gpa, data)?/"
+  "bus overlap check ignores where the new range ends|pkg/vm_device/bus.blood|s/ \&\& r.base <= base + (len - 1) { fail/ \&\& r.base <= base { fail/"
+  "bus access may run past its range|pkg/vm_device/bus.blood|s/ \&\& len <= r.len - (addr - r.base) {/ {/"
+  "bus width of three accepted|pkg/vm_device/bus.blood|s/if len != 1 \&\& len != 2 \&\& len != 4 \&\& len != 8 { fail/if len == 0 || len > 8 { fail/"
+  "bus offset is the whole address|pkg/vm_device/bus.blood|s/return Hit { device: r.device, offset: addr - r.base }/return Hit { device: r.device, offset: addr }/"
+  "bus read reaches the wrong device|pkg/vm_device/bus.blood|s/Devices.read(hit.device, hit.offset, mut data)/Devices.read(hit.device + 1, hit.offset, mut data)/"
+  "every slot numbered zero|pkg/machine/lib.blood|s/b.vm.pin(i.to_u32(), reg.gpa(), reg.mapping())/b.vm.pin(0, reg.gpa(), reg.mapping())/"
+  "failed slot removal not counted|pkg/machine/lib.blood|s/.Err(back) => { report(t, vmm_sys.EIO); left.push(move back) }/.Err(back) => { left.push(move back) }/"
+  "failed VM close not counted|pkg/machine/lib.blood|s/report(t, proof.code)/report(t, 0 * proof.code)/"
+  "failed RAM unmap not counted|pkg/machine/lib.blood|s/priv fn mem_end(move mem: vm_memory.Memory, t: Teardown) needs { vmm_sys.Os } { report(t, mem.free()) }/priv fn mem_end(move mem: vm_memory.Memory, t: Teardown) needs { vmm_sys.Os } { report(t, 0 * mem.free()) }/"
+  "vCPU close failure not reported|pkg/machine/lib.blood|s/if closed != 0 { fail std.os.Errno { code: closed } }/if closed == -77 { fail std.os.Errno { code: closed } }/"
+  "real mode entry unchecked|pkg/machine/arch/x86_64/setup.blood|s/if entry > 0xFFFF { fail/if entry > 0xFFFFF { fail/"
+  "fake:stop flag never checked|pkg/machine/run.blood|s/if stop.requested() { return .Stopped }/if stop.requested() \&\& stop.signal.number() == 0 { return .Stopped }/"
+  "fake:run does not accept the stop signal|pkg/machine/run.blood|s/^    v.accept(stop.signal)?\$/    let _ = v.runs()/"
+  "stop request sent before the flag is set|pkg/machine/stop.blood|s/if tid == 0 { return 0 }/if tid == 0 { return s.signal.send(1) }/"
+  "kvm:unclaimed read is zero|pkg/machine/run.blood|s/for _ in 0..reply.size() { data.push(OPEN_BUS) }/for _ in 0..reply.size() { data.push(0) }/"
+  "kvm:MMIO write routed to the next address|pkg/machine/run.blood|s/.MmioWrite { addr, data } => { let _ = write_or_drop(buses.mmio, addr, data) }/.MmioWrite { addr, data } => { let _ = write_or_drop(buses.mmio, addr + 1, data) }/"
 )
 
 # Seconds one test run may take. A planted defect can make a guest unstoppable.
 readonly LIMIT=300
+
+# How many times each profile's trace is compared with the C reference.
+readonly EXAMPLE_RUNS=20
 
 if [[ -r /dev/kvm && -w /dev/kvm ]]; then
   readonly HAVE_KVM=1
@@ -84,6 +112,7 @@ stage() {
   mkdir -p "${dir}"
   cp "${ROOT}/workspace.blood" "${dir}/"
   cp -r "${ROOT}/pkg" "${dir}/pkg"
+  cp -r "${ROOT}/examples" "${dir}/examples"
   mkdir -p "${dir}/tests"
   cp -r "${ROOT}/tests/conformance" "${dir}/tests/conformance"
   printf '%s' "${dir}"
@@ -178,10 +207,16 @@ run_refused() {
 
 run_defects() {
   local entry what file expr dir got n=0
+  local -a only=()
   note "== planted defects"
   for entry in "${DEFECTS[@]}"; do
     IFS='|' read -r what file expr <<< "${entry}"
     n=$((n + 1))
+    only=()
+    if [[ "${what}" == fake:* ]]; then
+      what="${what#fake:}"
+      only=(--skip-tag kvm)
+    fi
     if [[ "${what}" == kvm:* ]]; then
       what="${what#kvm:}"
       if [[ "${HAVE_KVM}" -eq 0 ]]; then
@@ -195,7 +230,7 @@ run_defects() {
       bad "${what}: the defect was not planted"
       continue
     fi
-    got="$(counts "${dir}")"
+    got="$(counts "${dir}" "${only[@]}")"
     if [[ "${got}" == hung ]]; then
       ok "${what}: the tests hung and were stopped after ${LIMIT} s"
     elif [[ -n "${got}" ]] && ! all_passed "${got}"; then
@@ -206,11 +241,77 @@ run_defects() {
   done
 }
 
+# The value after KEY= in the output of the example's cycles mode.
+field() { grep -oE "^$2=.*" <<< "$1" | head -n 1 | cut -d= -f2- || true; }
+
+expect() {
+  if [[ "$2" == "$3" ]]; then ok "$1"; else bad "$1: want '$2', got '$3'"; fi
+}
+
+run_kernel() {
+  local out
+  note "== kernel: a VM outlives its descriptor while a vCPU is open"
+  if [[ "${HAVE_KVM}" -eq 0 ]]; then
+    note "  skip  no usable /dev/kvm"
+    return
+  fi
+  cc -std=gnu11 -O2 -Wall -Wextra -Werror "${HERE}/conformance/kvm_lifetime/vm_outlives_fd.c" -o "${WORK}/vm_outlives_fd"
+  out="$(timeout 20 "${WORK}/vm_outlives_fd" 2>&1 || true)"
+  expect "the guest reads memory mapped after its VM descriptor closed" \
+    "run=0 exit=2 guest_read=0x99" "$(tail -n 1 <<< "${out}")"
+}
+
+run_example() {
+  local dir profile want other got out status i good
+  note "== guest example"
+  dir="$(stage example)"
+  for profile in dev release; do
+    if (cd "${dir}" && blood --db "${dir}.db" build hello_guest.main "--${profile}" -o "${WORK}/hello-${profile}" > "${WORK}/hello-${profile}.log" 2>&1); then
+      ok "${profile}: builds through public packages only"
+    else
+      bad "${profile}: build failed"
+      sed 's/^/        /' "${WORK}/hello-${profile}.log" | head -n 20
+      return
+    fi
+  done
+  if [[ "${HAVE_KVM}" -eq 0 ]]; then
+    note "  skip  no usable /dev/kvm: the example was built and not run"
+    return
+  fi
+
+  cc -std=gnu11 -O2 -Wall -Wextra -Werror "${ROOT}/spikes/p07/reference.c" -o "${WORK}/p07-reference"
+  cc -std=gnu11 -O2 -Wall -Wextra -Werror -DP07_BYTE=0x43 "${ROOT}/spikes/p07/reference.c" -o "${WORK}/p07-other"
+  want="$(timeout 20 "${WORK}/p07-reference")"
+  other="$(timeout 20 "${WORK}/p07-other")"
+  expect "the reference writes 0x42 and halts" "exit=io_out port=233 width=1 count=1 data=66 exit=hlt teardown=ok" "$(tail -n 3 <<< "${want}" | paste -sd' ' -)"
+  for profile in dev release; do
+    good=0
+    for ((i = 0; i < EXAMPLE_RUNS; i++)); do
+      if [[ "$(timeout 20 "${WORK}/hello-${profile}" trace 2>&1 || true)" == "${want}" ]]; then good=$((good + 1)); fi
+    done
+    expect "${profile}: trace matches the P07 C reference, ${EXAMPLE_RUNS} runs" "${EXAMPLE_RUNS}" "${good}"
+  done
+  got="$(timeout 20 "${WORK}/hello-release" trace 2>&1 || true)"
+  if [[ "${got}" == "${other}" ]]; then bad "control: a reference with another byte also matches"; else ok "control: a reference with another byte does not match"; fi
+
+  for profile in dev release; do
+    status=0
+    out="$(timeout "${LIMIT}" "${WORK}/hello-${profile}" cycles 2>&1)" || status=$?
+    expect "${profile}: 1,000 machines, exit status" "0" "${status}"
+    expect "${profile}: no failed cycle" "1000 0" "$(field "${out}" cycles) $(field "${out}" bad)"
+    expect "${profile}: every worker joined" "500" "$(field "${out}" workers_joined)"
+    expect "${profile}: no signal left pending" "0" "$(field "${out}" leftover_signals)"
+    expect "${profile}: no descriptor or mapping growth" "0 0" "$(field "${out}" fd_growth) $(field "${out}" map_growth)"
+  done
+}
+
 main() {
   run_tests
   run_depcheck
   run_refused
   run_defects
+  run_kernel
+  run_example
   if [[ "${failures}" -eq 0 && "${HAVE_KVM}" -eq 0 ]]; then
     note "RESULT PKG PASS (no usable /dev/kvm: KVM tests left out)"
   elif [[ "${failures}" -eq 0 ]]; then

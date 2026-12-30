@@ -1,0 +1,37 @@
+namespace machine.x86_64
+
+// Register setup for x86_64. Another architecture goes in a directory
+// beside this one.
+
+/// Where the machine puts the three pages KVM needs for the task state
+/// segment on Intel hosts: just under the BIOS area at the top of 4 GiB.
+/// Guest RAM must not cover it.
+pub const TSS_ADDR: u64 = 0xFFFBD000
+
+/// Bit 1 of RFLAGS is reserved and always set.
+priv const RFLAGS_RESERVED: u64 = 2
+
+/// How a vCPU starts.
+@derive(Copy, Eq, Show)
+pub enum Start {
+    /// 16-bit real mode with a flat code segment, about to execute the byte
+    /// at guest address `entry`, which must be below 64 KiB.
+    RealMode { entry: u64 },
+}
+
+/// Sets a new vCPU's registers for `start`.
+pub fn apply(start: Start, v: kvm.Vcpu) needs { kvm.Host } fails { std.os.Errno } {
+    match start { .RealMode { entry } => real_mode(v, entry)? }
+}
+
+priv fn real_mode(v: kvm.Vcpu, entry: u64) needs { kvm.Host } fails { std.os.Errno } {
+    if entry > 0xFFFF { fail std.os.Errno { code: vmm_sys.EINVAL } }
+    let sregs = v.sregs()?
+    sregs.cs.base = 0
+    sregs.cs.selector = 0
+    v.set_sregs(sregs)?
+    let regs = kvm_bindings.x86_64.Regs.zero()
+    regs.rip = entry
+    regs.rflags = RFLAGS_RESERVED
+    v.set_regs(regs)?
+}

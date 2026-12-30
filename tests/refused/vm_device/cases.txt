@@ -1,0 +1,5 @@
+# case diagnostic [text the diagnostic must contain]. See ../kvm/cases.txt.
+accepted ok
+forge_bus privacy_violation
+read_ranges sealed_field_read `ranges` is private
+skip_width_check unbound_name vm_device.width

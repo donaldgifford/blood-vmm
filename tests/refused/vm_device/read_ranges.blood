@@ -1,0 +1,9 @@
+namespace consumer
+
+// The ranges are the bus's own. A caller that could reach them could add
+// one without the overlap check.
+pub fn read_ranges() -> u64 fails { vm_device.BadRange } {
+    let b = vm_device.Bus.new()
+    b.register(0x3F8, 8, 1)?
+    b.ranges.len()
+}

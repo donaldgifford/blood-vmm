@@ -1,0 +1,6 @@
+namespace consumer
+
+// The width check is not exported, so it cannot be called out of order.
+pub fn skip_width_check() fails { vm_device.BadWidth } {
+    vm_device.width(3)?
+}

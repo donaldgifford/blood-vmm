@@ -1,0 +1,90 @@
+namespace vm_device
+
+// A bus maps address ranges to devices and routes an access to the device
+// that claims it. It knows nothing about KVM or guest memory. A machine
+// keeps one bus for ports and one for memory-mapped I/O.
+
+priv const MAX: u64 = 0xFFFFFFFFFFFFFFFF
+
+/// Why a range was refused.
+@derive(Copy, Eq, Show)
+pub enum Why { Empty, Wraps, Overlaps }
+
+@derive(Copy, Eq, Show)
+pub struct BadRange { pub why: Why }
+
+/// No device claims the whole access.
+@derive(Copy, Eq, Show)
+pub struct Unclaimed { pub addr: u64 }
+
+/// An access is 1, 2, 4 or 8 bytes wide.
+@derive(Copy, Eq, Show)
+pub struct BadWidth { pub len: u64 }
+
+/// The device that claims an access, and where the access falls in its range.
+@derive(Copy, Eq, Show)
+pub struct Hit { pub device: u32, pub offset: u64 }
+
+/// The devices behind a bus. The program that builds a machine provides a
+/// layer that sends each call to the device with that number.
+///
+/// `offset` and the length of `data` have been checked against the range the
+/// device registered. A read fills all of `data`.
+pub shareable service Devices {
+    fn read(device: u32, offset: u64, mut data: [u8]);
+    fn write(device: u32, offset: u64, data: [u8]);
+}
+
+@derive(Copy)
+priv struct Range { base: u64, len: u64, device: u32 }
+
+/// Address ranges that do not overlap, each owned by one device.
+pub struct Bus { priv ranges: Vec<Range> }
+
+pub fn Bus.new() -> Bus { Bus { ranges: [] } }
+
+pub fn Bus.count(b: Bus) -> u64 { b.ranges.len() }
+
+/// Gives `len` addresses from `base` to `device`. A device may hold several
+/// ranges. Ranges may be adjacent.
+pub fn Bus.register(mut b: Bus, base: u64, len: u64, device: u32) fails { BadRange } {
+    if len == 0 { fail BadRange { why: .Empty } }
+    // The last address must exist: base + len may equal 2^64 and no more.
+    if len - 1 > MAX - base { fail BadRange { why: .Wraps } }
+    for r in b.ranges {
+        // Compare last addresses, so that a range ending at 2^64 - 1 needs no wider sum.
+        if base <= r.base + (r.len - 1) && r.base <= base + (len - 1) { fail BadRange { why: .Overlaps } }
+    }
+    b.ranges.push(Range { base, len, device })
+}
+
+/// Finds the device that claims all `len` bytes at `addr`. An access that
+/// starts in a range and runs past its end is unclaimed.
+pub fn Bus.find(b: Bus, addr: u64, len: u64) -> Hit fails { Unclaimed } {
+    for r in b.ranges {
+        if addr >= r.base && addr - r.base < r.len && len <= r.len - (addr - r.base) {
+            return Hit { device: r.device, offset: addr - r.base }
+        }
+    }
+    fail Unclaimed { addr }
+}
+
+priv fn width(len: u64) fails { BadWidth } {
+    if len != 1 && len != 2 && len != 4 && len != 8 { fail BadWidth { len } }
+}
+
+/// Reads `data.len()` bytes at `addr` from the device that claims them.
+/// Nothing is called when the width is unsupported or no device claims it.
+pub fn Bus.read(b: Bus, addr: u64, mut data: [u8]) needs { Devices } fails { BadWidth, Unclaimed } {
+    width(data.len())?
+    let hit = b.find(addr, data.len())?
+    Devices.read(hit.device, hit.offset, mut data)
+}
+
+/// Writes `data` at `addr` to the device that claims it. Nothing is called
+/// when the width is unsupported or no device claims it.
+pub fn Bus.write(b: Bus, addr: u64, data: [u8]) needs { Devices } fails { BadWidth, Unclaimed } {
+    width(data.len())?
+    let hit = b.find(addr, data.len())?
+    Devices.write(hit.device, hit.offset, data)
+}

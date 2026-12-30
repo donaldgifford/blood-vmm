@@ -127,7 +127,8 @@ Four packages share the work, as [ADR-0001](../adr/0001-tie-guest-ram-to-kvm-slo
 - `vmm_sys` owns the raw mapping. A linear `Mapping` holds a sealed span with the address and length. `kvm` also needs it for the run page.
 - `vm_memory` owns guest RAM. A region is a mapping plus guest addressing. It lends windows over the span for checked access and does not depend on `kvm`.
 - `kvm` holds no guest RAM. Installing a slot returns a linear `Pin` that borrows the region's mapping. The compiler refuses to move or release that RAM while the pin exists. `kvm` names the mapping by its `vmm_sys` type, so it does not depend on `vm_memory`.
-- `machine` is a layer. It declares the RAM, then the VM, then the pins, and a layer releases its state in reverse order. Code under its `provide` calls the machine's service. The one owner it holds is a vCPU: running one takes a `mut` borrow, which a layer's operations cannot take of layer state, so the function that runs a vCPU holds it and closes it before the layer ends. [PKG-02](../evidence/pkg-02.md) has the detail.
+- `machine` is a layer. It declares the RAM, then the VM, then the pins, and a layer releases its state in reverse order. Code under its `provide` calls the machine's service and never holds an owner.
+- A vCPU borrows its VM. The kernel keeps a VM and its slots alive while one of its vCPU descriptors is open, so the VM must not be closed first. The machine creates a vCPU, runs it and closes it inside one operation: a layer cannot hold one, because running takes a `mut` borrow, and cannot hand one out, because it borrows layer state. [PKG-03](../evidence/pkg-03.md) has the detail and the kernel check.
 
 The first plan gave `machine` a lease that tied a region to a slot. [P04](../evidence/p04.md) tried a lease that held no borrow. It could be handed to the wrong VM, which leaked its RAM, so P04 moved the RAM into the VM. [P04b](../evidence/p04b.md) then showed that a value with a borrowed view ties RAM to a slot across packages, which keeps the owners apart safely. The alternative it also proved, where the VM owns the RAM and lends views, is the fallback recorded in the ADR.
 
@@ -210,10 +211,10 @@ Nothing exists yet, so every interface here is new. Names describe behavior. The
 | Owner | Operations | Invariant |
 | --- | --- | --- |
 | Kvm | open, api_version, check_extension, run_mapping_size, create_vm | Require API 12. Preserve integer capability values, including zero |
-| Vm | create_vcpu, install_slot, remove_slot, close | Same address space as creator. One authoritative slot table. Holds the mapping behind every slot |
+| Vm | create_vcpu, install_slot, remove_slot, close | Same address space as creator. One authoritative slot table. Holds the mapping behind every slot. Cannot close while a vCPU exists |
 | Region | initialize, copy_in, copy_out | Guest addressing over RAM a VM holds. Stable base and length while the slot exists |
-| Machine | attach_region, start, request_stop, join, close | Sole coordinator of VM, regions and worker handles |
-| Vcpu | configure, run_once, respond, finish_pending | Exactly one execution owner. One outstanding exit at most |
+| Machine | load, read, run | Sole coordinator of VM, regions and vCPUs. As built in Phase 1, `run` creates, runs and closes one vCPU, and each vCPU number runs once. Start, join and resume wait for Phase 2 |
+| Vcpu | configure, run_once, respond, finish_pending | Exactly one execution owner. One outstanding exit at most. Borrows its VM |
 | StopHandle | request_stop | Can notify the worker without exposing its descriptor or mutable run page |
 | Bus | register_range, dispatch | Reject overlap, overflow and unsupported widths before invoking a device |
 
