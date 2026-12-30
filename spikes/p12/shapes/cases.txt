@@ -1,0 +1,9 @@
+# case verdict. `ok` means the compiler accepts the shape. Anything else is
+# the set of diagnostics it must give, and no other.
+return_vcpu view_escapes
+mutex_shared trait_impl
+mutex_plain trait_impl
+cell_state ok
+closure ok
+closure_keeps_vcpu linear_not_consumed,view_escapes
+closure_generic_failure not_built_yet

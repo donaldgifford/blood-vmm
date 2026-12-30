@@ -1,0 +1,19 @@
+namespace shapes
+
+// Stand-ins with the ownership of the real types: a vCPU borrows its VM,
+// and running it takes a `mut` borrow. Each case file is appended to this
+// one and checked on its own.
+
+pub linear struct Vm { priv fd: i32 }
+pub linear struct Cpu { priv owner: view Vm, priv n: u64 }
+
+@derive(Copy, Eq, Show)
+pub struct Bad { pub code: i32 }
+
+pub fn Vm.new() -> Vm { Vm { fd: 3 } }
+pub fn Vm.close(move vm: Vm) -> i32 { let Vm { fd } = move vm; fd }
+pub fn Vm.cpu(vm: Vm) -> Cpu from { vm } { Cpu { owner: vm, n: 0 } }
+pub fn Cpu.run(mut c: Cpu) -> u64 { c.n = c.n + 1; c.n }
+pub fn Cpu.close(move c: Cpu) -> u64 { let Cpu { n, .. } = move c; n }
+
+priv fn vm_end(move vm: Vm) { let _ = vm.close() }

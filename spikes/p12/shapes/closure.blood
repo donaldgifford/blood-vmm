@@ -1,0 +1,34 @@
+
+// One layer operation creates the vCPU, lends it to the caller's closure
+// with a `mut` borrow, and closes it. The vCPU lasts as long as the closure.
+pub service M { fn with_cpu(body: |mut Cpu| -> Result<u64, Bad>) -> Result<u64, Bad>; }
+
+priv fn on(vm: Vm, body: |mut Cpu| -> Result<u64, Bad>) -> Result<u64, Bad> {
+    let c = vm.cpu()
+    let r = body(mut c)
+    let _ = c.close()
+    r
+}
+
+pub layer M.Up: M {
+    let vm: Vm = Vm.new()
+    defer vm_end(move vm)
+    fn with_cpu(body: |mut Cpu| -> Result<u64, Bad>) -> Result<u64, Bad> { on(vm, body) }
+}
+
+pub service Dev { fn write(n: u64); }
+
+// The closure runs the vCPU many times, uses a service, changes a local
+// of its caller and reports a failure.
+pub fn use_it(limit: u64) -> Result<u64, Bad> needs { Dev } {
+    let total: u64 = 0
+    let got = provide { M.Up } {
+        M.with_cpu({ mut c: Cpu =>
+            let n = c.run() + c.run()
+            Dev.write(n)
+            total = total + n
+            if n > limit { .Err(Bad { code: 1 }) } else { .Ok(n) }
+        })
+    }
+    if total == 0 { .Err(Bad { code: 2 }) } else { got }
+}

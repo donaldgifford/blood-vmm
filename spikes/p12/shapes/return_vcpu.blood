@@ -1,0 +1,9 @@
+
+// The layer hands the vCPU to the caller, who keeps it between calls.
+pub service M { fn cpu() -> Cpu; }
+
+pub layer M.Up: M {
+    let vm: Vm = Vm.new()
+    defer vm_end(move vm)
+    fn cpu() -> Cpu { vm.cpu() }
+}

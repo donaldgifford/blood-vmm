@@ -1,0 +1,4 @@
+
+// The layer keeps the vCPU in a shared mutex, which gives each call a
+// `mut` borrow of it.
+priv fn cpu_new(vm: Vm) -> std.sync.Shared<std.sync.Mutex<Cpu>> from { vm } { std.sync.Shared.new_mutex<Cpu>(vm.cpu()) }
