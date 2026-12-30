@@ -129,7 +129,7 @@ Start `vmm_sys` and `kvm_bindings` during Phase 0. Build `kvm` and `vm_memory` i
 <!--docz:tasks:start-->
 #### Tasks
 
-- [ ] Test `vmm_sys` and `kvm_bindings` independently.
+- [x] Test `vmm_sys` and `kvm_bindings` independently. [PKG-01](../evidence/pkg-01.md)
 - [ ] Test `kvm` and `vm_memory` independently.
 - [ ] Add `vm_device` for the bus and device interface.
 - [ ] Add the `machine` owner with its x86_64 setup module.

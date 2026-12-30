@@ -86,6 +86,7 @@ Package directory names are provisional. The tree is a target layout. Create dir
 ```text
 blood-vmm/
   README.md
+  workspace.blood            one workspace for pkg/ and the test packages
   docs/
     adr/                     accepted decisions, one per wrapper
     evidence/                small reviewed experiment summaries
@@ -112,14 +113,16 @@ blood-vmm/
     hello_guest/
     boot_linux/
   tools/
-    abi_check/               C oracle and report comparator
     depcheck/                dependency allowlist check
     bindgen/                 pinned inputs, allowlist and emitter
   spikes/
     p00/                     one runnable directory per experiment
   tests/
     fixtures/                small guest payloads and synthetic exits
-    conformance/             ABI and behavior comparisons
+    run.sh                   the package gate
+    allowed-deps.txt         the dependency table below, for depcheck
+    conformance/             ABI and behavior comparisons, with the C oracle
+    refused/                 misuse cases the compiler must reject, per package
     integration/             hardware-dependent runs
     stress/                  repeated teardown and concurrency
 ```

@@ -113,8 +113,8 @@ Five capabilities are settled and none needed a wrapper. Both caveats recorded o
 
 | Package | rust-vmm | Depends on | Decided by | Status | ADR |
 | --- | --- | --- | --- | --- | --- |
-| `vmm_sys` | vmm-sys-util | C02, C04, C05 | P01, P03, P04 | Pure | |
-| `kvm_bindings` | kvm-bindings | C03 | P02 | Pure | |
+| `vmm_sys` | vmm-sys-util | C02, C04, C05 | P01, P03, P04 | Pure | Built in `pkg/vmm_sys`. [PKG-01](../evidence/pkg-01.md) |
+| `kvm_bindings` | kvm-bindings | C03 | P02 | Pure | Built in `pkg/kvm_bindings` as a hand-written subset. [PKG-01](../evidence/pkg-01.md) |
 | `kvm` | kvm-ioctls | C02, C03, C05, C06 | P05, P06, P07 | Pure | [P07](../evidence/p07.md) ran a guest through libc with plain descriptors. The package itself is not built |
 | `vm_memory` | vm-memory | C04, C05. C09 for concurrent access | P03, P04, P09 | Unknown | |
 | `vm_device` | vm-device | None | Its own tests | Unknown | |
