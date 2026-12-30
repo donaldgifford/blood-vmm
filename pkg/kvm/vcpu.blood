@@ -1,16 +1,21 @@
 namespace kvm
 
-/// A vCPU descriptor and its run page.
-pub linear struct Vcpu { priv fd: vmm_sys.Fd, priv page: vmm_sys.Mapping, priv runs: u64 }
+/// A vCPU descriptor and its run page. It borrows its VM, so the VM cannot
+/// be closed while the vCPU exists.
+///
+/// The kernel keeps a VM and its slots alive for as long as one of its vCPU
+/// descriptors is open, whatever happens to the VM descriptor. A VM closed
+/// first would still be running, and `Closed` would be proof of nothing.
+pub linear struct Vcpu { priv owner: view Vm, priv fd: vmm_sys.Fd, priv page: vmm_sys.Mapping, priv runs: u64 }
 
 /// Creates vCPU `id` and maps its run page.
-pub fn Vm.create_vcpu(vm: Vm, k: Kvm, id: u32) -> Vcpu needs { Host, vmm_sys.Os } fails { std.os.Errno } {
+pub fn Vm.create_vcpu(vm: Vm, k: Kvm, id: u32) -> Vcpu from { vm } needs { Host, vmm_sys.Os } fails { std.os.Errno } {
     let len = Host.run_len(key(), k.fd.raw())?
     let fd = vmm_sys.Fd.adopt(Host.create_vcpu(key(), vm.fd.raw(), id)?)
     let page = try { vmm_sys.Mapping.shared(fd, len)? } catch {
         std.os.Errno { code } => { let _ = fd.close(); fail std.os.Errno { code } }
     }
-    Vcpu { fd: move fd, page: move page, runs: 0 }
+    Vcpu { owner: vm, fd: move fd, page: move page, runs: 0 }
 }
 
 pub fn Vcpu.regs(v: Vcpu) -> kvm_bindings.x86_64.Regs needs { Host } fails { std.os.Errno } {

@@ -1,9 +1,9 @@
 namespace consumer
 
-/// Ends a vCPU, a slot and their VM, in that order. The RAM a slot borrows
-/// cannot be moved in the same call, so the caller frees it afterwards.
-priv fn release(move v: kvm.Vcpu, move pin: kvm.Pin, move vm: kvm.Vm) needs { kvm.Host, vmm_sys.Os } {
-    let _ = v.close()
+/// Ends a slot and its VM, in that order. The caller closes the vCPU first
+/// and frees the RAM afterwards: a value cannot be moved in the same call
+/// as one that borrows it.
+priv fn release(move pin: kvm.Pin, move vm: kvm.Vm) needs { kvm.Host, vmm_sys.Os } {
     match pin.remove(vm) {
         .Ok(_) => { let _ = vm.close() }
         .Err(back) => { let proof = vm.close(); end(move back, proof) }
@@ -43,7 +43,8 @@ pub fn accepted() -> bool needs { kvm.Host, vmm_sys.Os } fails { std.os.Errno, k
         std.os.Errno { .. } => false
         kvm.BadExit { .. } => false
     }
-    release(move v, move pin, move vm)
+    let _ = v.close()
+    release(move pin, move vm)
     let _ = ram.free()
     let _ = k.close()
     halted

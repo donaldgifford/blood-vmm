@@ -25,12 +25,27 @@ priv struct Parsed {
     landed: Vec<u8>
 }
 
-priv fn page_vcpu(len: u64) -> Vcpu needs { vmm_sys.Os, vmm_sys.Ledger } fails { std.os.Errno } {
+priv fn test_fd() -> vmm_sys.Fd needs { vmm_sys.Ledger } {
     let raw = vmm_sys.Ledger.next_fd()
     vmm_sys.Ledger.fd_opened(raw)
-    let fd = vmm_sys.Fd.adopt(raw)
+    vmm_sys.Fd.adopt(raw)
+}
+
+priv fn page_vcpu(vm: Vm, len: u64) -> Vcpu from { vm } needs { vmm_sys.Os, vmm_sys.Ledger } fails { std.os.Errno } {
+    let fd = test_fd()
     let page = try { vmm_sys.Mapping.anonymous(len)? } catch { std.os.Errno { code } => { let _ = fd.close(); fail std.os.Errno { code } } }
-    Vcpu { fd: move fd, page: move page, runs: 0 }
+    Vcpu { owner: vm, fd: move fd, page: move page, runs: 0 }
+}
+
+/// Reads one record from a page of `len` bytes holding `puts`.
+priv fn parse(len: u64, puts: Vec<Put>, wrong_first: bool) -> Parsed needs { vmm_sys.Os, vmm_sys.Ledger } fails { std.os.Errno } {
+    let vm = Vm { fd: test_fd() }
+    let result: Result<Parsed, i32> = try { .Ok(parse_in(vm, len, puts, wrong_first)?) } catch { std.os.Errno { code } => .Err(code) }
+    let closed = vm.close().code
+    match result {
+        .Ok(parsed) => if closed == 0 { parsed } else { fail std.os.Errno { code: closed } }
+        .Err(code) => fail std.os.Errno { code }
+    }
 }
 
 priv fn write_puts(v: Vcpu, puts: Vec<Put>) needs { vmm_sys.Os } fails { vmm_sys.OutOfRange } {
@@ -70,9 +85,8 @@ priv fn settle(move reply: Reply, wrong_first: bool) -> (bool, u64, u64) needs {
     (came_back, at, size)
 }
 
-/// Reads one record from a page of `len` bytes holding `puts`.
-priv fn parse(len: u64, puts: Vec<Put>, wrong_first: bool) -> Parsed needs { vmm_sys.Os, vmm_sys.Ledger } fails { std.os.Errno } {
-    let v = page_vcpu(len)?
+priv fn parse_in(vm: Vm, len: u64, puts: Vec<Put>, wrong_first: bool) -> Parsed needs { vmm_sys.Os, vmm_sys.Ledger } fails { std.os.Errno } {
+    let v = page_vcpu(vm, len)?
     let wrote = try { write_puts(v, puts)?; true } catch { vmm_sys.OutOfRange { .. } => false }
     if !wrote {
         let _ = v.close()
