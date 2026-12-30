@@ -1,0 +1,4 @@
+
+pub fn refused(b: Board, k: kvm.Kvm) needs { kvm.Host, sys.Os, sys.Book } fails { std.os.Errno } {
+    let v = vcpu_new(b, k, HALT_AT)?
+}

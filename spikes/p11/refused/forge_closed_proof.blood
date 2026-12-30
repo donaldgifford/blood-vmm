@@ -1,0 +1,4 @@
+
+pub fn refused(move p: kvm.Pin) {
+    discard(move p, kvm.Closed { fd: 3, code: 0 })
+}

@@ -1,0 +1,9 @@
+
+pub fn refused() needs { kvm.Host, sys.Os, sys.Book } fails { std.os.Errno, kvm.WrongApi } {
+    let k = kvm.Kvm.open()?
+    let ram = mem.Region.new(0, RAM_LEN)?
+    let board = board_new(k, ram)?
+    let _ = ram.free()
+    board_end(move board)
+    let _ = k.close()
+}

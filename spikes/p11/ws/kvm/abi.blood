@@ -1,0 +1,172 @@
+namespace kvm
+
+// Layouts and request numbers verified against the kernel header by P02 and P08.
+priv const KVM_CREATE_VM: u64 = 0xAE01
+priv const KVM_CHECK_EXTENSION: u64 = 0xAE03
+priv const KVM_GET_VCPU_MMAP_SIZE: u64 = 0xAE04
+priv const KVM_CREATE_VCPU: u64 = 0xAE41
+priv const KVM_SET_USER_MEMORY_REGION: u64 = 0x4020AE46
+priv const KVM_SET_TSS_ADDR: u64 = 0xAE47
+priv const KVM_RUN: u64 = 0xAE80
+priv const KVM_GET_REGS: u64 = 0x8090AE81
+priv const KVM_SET_REGS: u64 = 0x4090AE82
+priv const KVM_GET_SREGS: u64 = 0x8138AE83
+priv const KVM_SET_SREGS: u64 = 0x4138AE84
+priv const KVM_SET_SIGNAL_MASK: u64 = 0x4004AE8B
+priv const KVM_CAP_IMMEDIATE_EXIT: u64 = 136
+priv const KVM_EXIT_IO: u32 = 2
+
+priv const O_RDWR: i32 = 2
+priv const O_CLOEXEC: i32 = 0x80000
+priv const PROT_READ: i32 = 1
+priv const PROT_WRITE: i32 = 2
+priv const MAP_SHARED: i32 = 1
+priv const MAP_PRIVATE: i32 = 2
+priv const MAP_ANONYMOUS: i32 = 0x20
+priv const EINTR: i32 = 4
+priv const EAGAIN: i32 = 11
+priv const SIG_BLOCK: i32 = 0
+priv const SIGUSR1: i32 = 10
+
+/// Offsets in `struct kvm_run`.
+priv const RUN_IMMEDIATE_EXIT: u64 = 1
+priv const RUN_EXIT_REASON: u64 = 8
+
+@repr(C) @derive(Copy)
+priv struct MemoryRegion {
+    slot: u32
+    flags: u32
+    guest_phys_addr: u64
+    memory_size: u64
+    userspace_addr: u64
+}
+
+@repr(C) @derive(Copy)
+priv struct Regs {
+    rax: u64
+    rbx: u64
+    rcx: u64
+    rdx: u64
+    rsi: u64
+    rdi: u64
+    rsp: u64
+    rbp: u64
+    r8: u64
+    r9: u64
+    r10: u64
+    r11: u64
+    r12: u64
+    r13: u64
+    r14: u64
+    r15: u64
+    rip: u64
+    rflags: u64
+}
+
+@repr(C) @derive(Copy)
+priv struct Segment {
+    base: u64
+    limit: u32
+    selector: u16
+    kind: u8
+    present: u8
+    dpl: u8
+    db: u8
+    s: u8
+    l: u8
+    g: u8
+    avl: u8
+    unusable: u8
+    padding: u8
+}
+
+@repr(C) @derive(Copy)
+priv struct DescriptorTable {
+    base: u64
+    limit: u16
+    padding: [u16; 3]
+}
+
+@repr(C) @derive(Copy)
+priv struct Sregs {
+    cs: Segment
+    ds: Segment
+    es: Segment
+    fs: Segment
+    gs: Segment
+    ss: Segment
+    tr: Segment
+    ldt: Segment
+    gdt: DescriptorTable
+    idt: DescriptorTable
+    cr0: u64
+    cr2: u64
+    cr3: u64
+    cr4: u64
+    cr8: u64
+    efer: u64
+    apic_base: u64
+    interrupt_bitmap: [u64; 4]
+}
+
+/// glibc `sigset_t`: 1024 bits.
+@repr(C) @derive(Copy)
+priv struct SigSet { bits: [u64; 16] }
+
+/// `struct kvm_signal_mask` with the kernel's eight-byte signal set.
+@repr(C) @derive(Copy)
+priv struct KvmSigMask { len: u32, sigset: [u8; 8] }
+
+@repr(C) @derive(Copy)
+priv struct TimeSpec { sec: i64, nsec: i64 }
+
+priv fn segment_zero() -> Segment {
+    Segment { base: 0, limit: 0, selector: 0, kind: 0, present: 0, dpl: 0, db: 0, s: 0, l: 0, g: 0, avl: 0, unusable: 0, padding: 0 }
+}
+
+priv fn table_zero() -> DescriptorTable { DescriptorTable { base: 0, limit: 0, padding: [0, 0, 0] } }
+
+priv fn sregs_zero() -> Sregs {
+    Sregs {
+        cs: segment_zero(), ds: segment_zero(), es: segment_zero(), fs: segment_zero(),
+        gs: segment_zero(), ss: segment_zero(), tr: segment_zero(), ldt: segment_zero(),
+        gdt: table_zero(), idt: table_zero(),
+        cr0: 0, cr2: 0, cr3: 0, cr4: 0, cr8: 0, efer: 0, apic_base: 0,
+        interrupt_bitmap: [0, 0, 0, 0],
+    }
+}
+
+priv fn regs_at(rip: u64) -> Regs {
+    Regs {
+        rax: 0, rbx: 0, rcx: 0, rdx: 0, rsi: 0, rdi: 0, rsp: 0, rbp: 0,
+        r8: 0, r9: 0, r10: 0, r11: 0, r12: 0, r13: 0, r14: 0, r15: 0,
+        rip, rflags: 2,
+    }
+}
+
+priv fn sigset_empty() -> SigSet { SigSet { bits: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] } }
+
+/// A set holding only SIGUSR1. Signal n is bit n - 1.
+priv fn sigset_usr1() -> SigSet {
+    let s = sigset_empty()
+    s.bits[0] = 1u64 << (SIGUSR1.to_u64() - 1)
+    s
+}
+
+priv const KVM_GET_API_VERSION: u64 = 0xAE00
+
+priv shareable extern service Raw {
+    fn open(path: std.ffi.CStr, flags: i32) -> i32 fails { std.os.Errno } = "open";
+    fn close(fd: i32) -> i32 fails { std.os.Errno } = "close";
+    fn ioctl_word(fd: i32, request: u64, ...arg: u64) -> i32 fails { std.os.Errno } = "ioctl";
+    fn ioctl_region(fd: i32, request: u64, ...value: MemoryRegion) -> i32 fails { std.os.Errno } = "ioctl";
+    fn ioctl_regs(fd: i32, request: u64, ...value: Regs) -> i32 fails { std.os.Errno } = "ioctl";
+    fn ioctl_sregs(fd: i32, request: u64, ...value: Sregs) -> i32 fails { std.os.Errno } = "ioctl";
+    fn ioctl_sregs_out(fd: i32, request: u64, ...mut value: Sregs) -> i32 fails { std.os.Errno } = "ioctl";
+    fn ioctl_sigmask(fd: i32, request: u64, ...value: KvmSigMask) -> i32 fails { std.os.Errno } = "ioctl";
+    fn pthread_sigmask(how: i32, set: SigSet, mut old: SigSet) -> i32 = "pthread_sigmask";
+    fn sigtimedwait(set: SigSet, info: u64, timeout: TimeSpec) -> i32 fails { std.os.Errno } = "sigtimedwait";
+    fn tgkill(pid: i32, tid: i32, sig: i32) -> i32 fails { std.os.Errno } = "tgkill";
+    fn getpid() -> i32 = "getpid";
+    fn gettid() -> i32 = "gettid";
+}

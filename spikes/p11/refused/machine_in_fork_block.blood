@@ -1,0 +1,12 @@
+
+pub fn refused() -> bool needs { kvm.Host, sys.Os, sys.Book, std.tasks.Tasks } {
+    scope {
+        let t = fork {
+            try { provide { Machine.Live(HALT_AT) } { Machine.run_to_halt()? == 0x42 } } catch {
+                std.os.Errno { .. } => false
+                kvm.WrongApi { .. } => false
+            }
+        }
+        t.join_ok()
+    }
+}

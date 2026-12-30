@@ -1,0 +1,6 @@
+Package {
+    name: "app"
+    version: "0.1.0"
+    entry: "app.main"
+    deps: [Dep { name: "sys", allow_ffi: true }, Dep { name: "kvm", allow_ffi: true }, Dep { name: "mem" }]
+}

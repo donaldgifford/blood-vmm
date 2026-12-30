@@ -1,0 +1,5 @@
+
+pub fn refused(k: kvm.Kvm) -> Board needs { kvm.Host, sys.Os, sys.Book } fails { std.os.Errno } {
+    let ram = mem.Region.new(0, RAM_LEN)?
+    board_new(k, ram)?
+}

@@ -1,0 +1,203 @@
+namespace sys
+
+// Accounting for every host resource, and the fault plan. Both the real and
+// the fake host layers report here, so the same checks run with and without
+// KVM. A production host layer would not carry this.
+
+pub const AT_OPEN: u8 = 1
+pub const AT_API: u8 = 2
+pub const AT_CREATE_VM: u8 = 3
+pub const AT_MAP_RAM: u8 = 4
+pub const AT_SET_SLOT: u8 = 5
+pub const AT_CREATE_VCPU: u8 = 6
+pub const AT_MAP_RUN: u8 = 7
+pub const AT_CONFIGURE: u8 = 8
+pub const AT_RUN: u8 = 9
+pub const AT_DISPATCH: u8 = 10
+pub const AT_DELETE_SLOT: u8 = 11
+pub const AT_UNMAP: u8 = 12
+pub const AT_CLOSE: u8 = 13
+
+/// What host layers report and ask.
+pub shareable service Book {
+    /// The error to inject at `point`, or zero.
+    fn fault(point: u8) -> i32;
+    fn note(what: str, n: u64);
+    fn fd_opened(fd: i32);
+    fn fd_closed(fd: i32);
+    fn mapped(addr: u64, len: u64, fd: i32);
+    fn unmapped(addr: u64, len: u64);
+    fn slot_set(vm: i32, slot: u32, addr: u64);
+    fn slot_deleted(vm: i32, slot: u32);
+    /// For fake layers: fresh descriptor numbers, addresses and memory.
+    fn next_fd() -> i32;
+    fn next_addr(len: u64) -> u64;
+    fn addr_of(fd: i32) -> u64;
+    fn peek(addr: u64) -> u8;
+    fn poke(addr: u64, value: u8);
+    fn runs_of(fd: i32) -> u64;
+}
+
+/// What tests ask and set.
+pub shareable service Audit {
+    /// Fails the `nth` arrival at `point` with `code`. `nth` counts from one.
+    fn fail_at(point: u8, nth: u64, code: i32);
+    fn trace() -> str;
+    fn clear_trace();
+    fn open_fds() -> u64;
+    fn live_maps() -> u64;
+    fn live_slots() -> u64;
+    /// Closes of a descriptor that was not open, plus unmaps of a range
+    /// that was not mapped.
+    fn bad_releases() -> u64;
+    /// Unmaps of RAM a live slot still pointed at.
+    fn dangling() -> u64;
+    fn faults_fired() -> u64;
+}
+
+@derive(Copy)
+priv struct Slot { vm: i32, slot: u32, addr: u64 }
+
+@derive(Copy)
+priv struct Map { addr: u64, len: u64, fd: i32 }
+
+@derive(Copy)
+priv struct Cell { addr: u64, value: u8 }
+
+@derive(Copy)
+priv struct Runs { fd: i32, n: u64 }
+
+priv struct State {
+    fail_point: u8
+    fail_nth: u64
+    fail_code: i32
+    arrivals: u64
+    fired: u64
+    trace: str
+    fds: Vec<i32>
+    maps: Vec<Map>
+    slots: Vec<Slot>
+    cells: Vec<Cell>
+    runs: Vec<Runs>
+    next_fd: i32
+    next_addr: u64
+    bad_releases: u64
+    dangling: u64
+}
+
+priv fn state_new() -> std.sync.Shared<std.sync.Mutex<State>> {
+    std.sync.Shared.new_mutex<State>(State {
+        fail_point: 0, fail_nth: 0, fail_code: 0, arrivals: 0, fired: 0, trace: "",
+        fds: [], maps: [], slots: [], cells: [], runs: [],
+        next_fd: 100, next_addr: 0x100000, bad_releases: 0, dangling: 0,
+    })
+}
+
+priv fn state_end(move s: std.sync.Shared<std.sync.Mutex<State>>) {
+    std.sync.Shared.release_mutex<State>(move s)
+}
+
+priv fn st_fault(mut st: State, point: u8) -> i32 {
+    if st.fail_point != point { return 0 }
+    st.arrivals = st.arrivals + 1
+    if st.arrivals != st.fail_nth { return 0 }
+    st.fired = st.fired + 1
+    st.fail_code
+}
+
+priv fn st_note(mut st: State, what: str, n: u64) {
+    let before = st.trace.clone()
+    st.trace = if before.len() == 0 { "$what:$n" } else { "$before $what:$n" }
+}
+
+priv fn st_fd_closed(mut st: State, fd: i32) {
+    let keep: Vec<i32> = []
+    let found = false
+    for f in st.fds { if f == fd && !found { found = true } else { keep.push(f) } }
+    st.fds = keep
+    if !found { st.bad_releases = st.bad_releases + 1 }
+    // The kernel drops a VM's slots when its descriptor closes.
+    let slots: Vec<Slot> = []
+    for s in st.slots { if s.vm != fd { slots.push(s) } }
+    st.slots = slots
+}
+
+priv fn st_unmapped(mut st: State, addr: u64, len: u64) {
+    let keep: Vec<Map> = []
+    let found = false
+    for m in st.maps { if m.addr == addr && m.len == len && !found { found = true } else { keep.push(m) } }
+    st.maps = keep
+    if !found { st.bad_releases = st.bad_releases + 1 }
+    for s in st.slots { if s.addr == addr { st.dangling = st.dangling + 1 } }
+}
+
+priv fn st_slot_deleted(mut st: State, vm: i32, slot: u32) {
+    let keep: Vec<Slot> = []
+    for s in st.slots { if s.vm != vm || s.slot != slot { keep.push(s) } }
+    st.slots = keep
+}
+
+priv fn st_next_fd(mut st: State) -> i32 {
+    st.next_fd = st.next_fd + 1
+    st.next_fd
+}
+
+priv fn st_next_addr(mut st: State, len: u64) -> u64 {
+    let addr = st.next_addr
+    st.next_addr = addr + len + 0x10000
+    addr
+}
+
+priv fn st_addr_of(mut st: State, fd: i32) -> u64 {
+    for m in st.maps { if m.fd == fd { return m.addr } }
+    0
+}
+
+priv fn st_peek(mut st: State, addr: u64) -> u8 {
+    let v: u8 = 0
+    for c in st.cells { if c.addr == addr { v = c.value } }
+    v
+}
+
+priv fn st_runs_of(mut st: State, fd: i32) -> u64 {
+    for i in 0..st.runs.len() {
+        if st.runs[i].fd == fd { st.runs[i].n = st.runs[i].n + 1; return st.runs[i].n }
+    }
+    st.runs.push(Runs { fd, n: 1 })
+    1
+}
+
+priv fn st_fail_at(mut st: State, point: u8, nth: u64, code: i32) {
+    st.fail_point = point
+    st.fail_nth = nth
+    st.fail_code = code
+    st.arrivals = 0
+}
+
+pub layer Book.Memory: Book, Audit {
+    let state: std.sync.Shared<std.sync.Mutex<State>> = state_new()
+    defer state_end(move state)
+    fn fault(point: u8) -> i32 { std.sync.Shared.with_mutex<State, i32>(state, { mut st: State => st_fault(mut st, point) }) }
+    fn note(what: str, n: u64) { std.sync.Shared.with_mutex<State, ()>(state, { mut st: State => st_note(mut st, what, n) }) }
+    fn fd_opened(fd: i32) { std.sync.Shared.with_mutex<State, ()>(state, { mut st: State => st.fds.push(fd) }) }
+    fn fd_closed(fd: i32) { std.sync.Shared.with_mutex<State, ()>(state, { mut st: State => st_fd_closed(mut st, fd) }) }
+    fn mapped(addr: u64, len: u64, fd: i32) { std.sync.Shared.with_mutex<State, ()>(state, { mut st: State => st.maps.push(Map { addr, len, fd }) }) }
+    fn unmapped(addr: u64, len: u64) { std.sync.Shared.with_mutex<State, ()>(state, { mut st: State => st_unmapped(mut st, addr, len) }) }
+    fn slot_set(vm: i32, slot: u32, addr: u64) { std.sync.Shared.with_mutex<State, ()>(state, { mut st: State => st.slots.push(Slot { vm, slot, addr }) }) }
+    fn slot_deleted(vm: i32, slot: u32) { std.sync.Shared.with_mutex<State, ()>(state, { mut st: State => st_slot_deleted(mut st, vm, slot) }) }
+    fn next_fd() -> i32 { std.sync.Shared.with_mutex<State, i32>(state, { mut st: State => st_next_fd(mut st) }) }
+    fn next_addr(len: u64) -> u64 { std.sync.Shared.with_mutex<State, u64>(state, { mut st: State => st_next_addr(mut st, len) }) }
+    fn addr_of(fd: i32) -> u64 { std.sync.Shared.with_mutex<State, u64>(state, { mut st: State => st_addr_of(mut st, fd) }) }
+    fn peek(addr: u64) -> u8 { std.sync.Shared.with_mutex<State, u8>(state, { mut st: State => st_peek(mut st, addr) }) }
+    fn poke(addr: u64, value: u8) { std.sync.Shared.with_mutex<State, ()>(state, { mut st: State => st.cells.push(Cell { addr, value }) }) }
+    fn runs_of(fd: i32) -> u64 { std.sync.Shared.with_mutex<State, u64>(state, { mut st: State => st_runs_of(mut st, fd) }) }
+    fn fail_at(point: u8, nth: u64, code: i32) { std.sync.Shared.with_mutex<State, ()>(state, { mut st: State => st_fail_at(mut st, point, nth, code) }) }
+    fn trace() -> str { std.sync.Shared.with_mutex<State, str>(state, { mut st: State => st.trace.clone() }) }
+    fn clear_trace() { std.sync.Shared.with_mutex<State, ()>(state, { mut st: State => st.trace = "" }) }
+    fn open_fds() -> u64 { std.sync.Shared.with_mutex<State, u64>(state, { mut st: State => st.fds.len() }) }
+    fn live_maps() -> u64 { std.sync.Shared.with_mutex<State, u64>(state, { mut st: State => st.maps.len() }) }
+    fn live_slots() -> u64 { std.sync.Shared.with_mutex<State, u64>(state, { mut st: State => st.slots.len() }) }
+    fn bad_releases() -> u64 { std.sync.Shared.with_mutex<State, u64>(state, { mut st: State => st.bad_releases }) }
+    fn dangling() -> u64 { std.sync.Shared.with_mutex<State, u64>(state, { mut st: State => st.dangling }) }
+    fn faults_fired() -> u64 { std.sync.Shared.with_mutex<State, u64>(state, { mut st: State => st.fired }) }
+}
