@@ -17,6 +17,7 @@ this project adheres to [Semantic Versioning](https://semver.org/).
 - *(spikes)* Add P06 exit parser and P07 first real guest
 - *(spikes)* Add P08 worker thread and guest cancellation
 - *(spikes)* Add P11 lifecycle and fault injection with owners
+- *(pkg)* Add vmm_sys and kvm_bindings with a package gate
 
 ### Documentation
 
@@ -37,6 +38,7 @@ this project adheres to [Semantic Versioning](https://semver.org/).
 - *(adr)* Propose ADR-0002 for the vCPU stop path
 - *(adr)* Accept ADR-0002 for the vCPU stop path
 - *(design)* Apply ADR-0002 and number the open questions
+- Record PKG-01 for vmm_sys and kvm_bindings
 
 ### Miscellaneous Tasks
 
