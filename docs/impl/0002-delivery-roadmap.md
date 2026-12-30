@@ -130,7 +130,7 @@ Start `vmm_sys` and `kvm_bindings` during Phase 0. Build `kvm` and `vm_memory` i
 #### Tasks
 
 - [x] Test `vmm_sys` and `kvm_bindings` independently. [PKG-01](../evidence/pkg-01.md)
-- [ ] Test `kvm` and `vm_memory` independently.
+- [x] Test `kvm` and `vm_memory` independently. [PKG-02](../evidence/pkg-02.md)
 - [ ] Add `vm_device` for the bus and device interface.
 - [ ] Add the `machine` owner with its x86_64 setup module.
 - [ ] Build the guest example through public packages only. Any wrapper in the link is covered by an accepted ADR.

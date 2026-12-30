@@ -1,0 +1,5 @@
+Package {
+    name: "vm_memory"
+    version: "0.1.0"
+    deps: [Dep { name: "vmm_sys", allow_ffi: true }]
+}

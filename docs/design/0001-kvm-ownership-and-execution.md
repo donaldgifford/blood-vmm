@@ -127,7 +127,7 @@ Four packages share the work, as [ADR-0001](../adr/0001-tie-guest-ram-to-kvm-slo
 - `vmm_sys` owns the raw mapping. A linear `Mapping` holds a sealed span with the address and length. `kvm` also needs it for the run page.
 - `vm_memory` owns guest RAM. A region is a mapping plus guest addressing. It lends windows over the span for checked access and does not depend on `kvm`.
 - `kvm` holds no guest RAM. Installing a slot returns a linear `Pin` that borrows the region's mapping. The compiler refuses to move or release that RAM while the pin exists. `kvm` names the mapping by its `vmm_sys` type, so it does not depend on `vm_memory`.
-- `machine` is a layer. It declares the RAM, then the VM, then the pins, and a layer releases its state in reverse order. Code under its `provide` calls the machine's service and never holds an owner.
+- `machine` is a layer. It declares the RAM, then the VM, then the pins, and a layer releases its state in reverse order. Code under its `provide` calls the machine's service. The one owner it holds is a vCPU: running one takes a `mut` borrow, which a layer's operations cannot take of layer state, so the function that runs a vCPU holds it and closes it before the layer ends. [PKG-02](../evidence/pkg-02.md) has the detail.
 
 The first plan gave `machine` a lease that tied a region to a slot. [P04](../evidence/p04.md) tried a lease that held no borrow. It could be handed to the wrong VM, which leaked its RAM, so P04 moved the RAM into the VM. [P04b](../evidence/p04b.md) then showed that a value with a borrowed view ties RAM to a slot across packages, which keeps the owners apart safely. The alternative it also proved, where the VM owns the RAM and lends views, is the fallback recorded in the ADR.
 

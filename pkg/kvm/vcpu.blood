@@ -1,0 +1,95 @@
+namespace kvm
+
+/// A vCPU descriptor and its run page.
+pub linear struct Vcpu { priv fd: vmm_sys.Fd, priv page: vmm_sys.Mapping, priv runs: u64 }
+
+/// Creates vCPU `id` and maps its run page.
+pub fn Vm.create_vcpu(vm: Vm, k: Kvm, id: u32) -> Vcpu needs { Host, vmm_sys.Os } fails { std.os.Errno } {
+    let len = Host.run_len(key(), k.fd.raw())?
+    let fd = vmm_sys.Fd.adopt(Host.create_vcpu(key(), vm.fd.raw(), id)?)
+    let page = try { vmm_sys.Mapping.shared(fd, len)? } catch {
+        std.os.Errno { code } => { let _ = fd.close(); fail std.os.Errno { code } }
+    }
+    Vcpu { fd: move fd, page: move page, runs: 0 }
+}
+
+pub fn Vcpu.regs(v: Vcpu) -> kvm_bindings.x86_64.Regs needs { Host } fails { std.os.Errno } {
+    Host.get_regs(key(), v.fd.raw())?
+}
+
+pub fn Vcpu.set_regs(v: Vcpu, regs: kvm_bindings.x86_64.Regs) needs { Host } fails { std.os.Errno } {
+    Host.set_regs(key(), v.fd.raw(), regs)?
+}
+
+pub fn Vcpu.sregs(v: Vcpu) -> kvm_bindings.x86_64.Sregs needs { Host } fails { std.os.Errno } {
+    Host.get_sregs(key(), v.fd.raw())?
+}
+
+pub fn Vcpu.set_sregs(v: Vcpu, sregs: kvm_bindings.x86_64.Sregs) needs { Host } fails { std.os.Errno } {
+    Host.set_sregs(key(), v.fd.raw(), sregs)?
+}
+
+/// How many times this vCPU has entered the guest.
+pub fn Vcpu.runs(v: Vcpu) -> u64 { v.runs }
+
+/// Sets or clears `immediate_exit`. While set, the next run returns
+/// `Interrupted` at once, after completing any pending I/O. Call it from
+/// the thread that runs the vCPU.
+pub fn Vcpu.set_immediate_exit(v: Vcpu, on: bool) needs { vmm_sys.Os } {
+    let value: u8 = if on { 1 } else { 0 }
+    // Offset 1 is inside every run page, so this cannot be out of range.
+    let _ = try { v.page.write(kvm_bindings.x86_64.RUN_IMMEDIATE_EXIT, [value])?; true } catch { vmm_sys.OutOfRange { .. } => false }
+}
+
+/// Enters the guest and reports the next exit. A step that owes a reply
+/// borrows the vCPU until the reply is given.
+pub fn Vcpu.run(mut v: Vcpu) -> Step from { v } needs { Host, vmm_sys.Os } fails { std.os.Errno, BadExit } {
+    v.runs = v.runs + 1
+    let code = Host.run(key(), v.fd.raw())
+    // After an interrupted run the page still holds the previous exit.
+    if code == vmm_sys.EINTR { return .Done { event: .Interrupted } }
+    if code != 0 { fail std.os.Errno { code } }
+    read_exit(v)?
+}
+
+/// Unmaps the run page, then closes the descriptor. Returns the first
+/// error number, or zero.
+pub fn Vcpu.close(move v: Vcpu) -> i32 needs { vmm_sys.Os } {
+    let Vcpu { fd, page, .. } = move v
+    let unmapped = page.free()
+    let closed = fd.close()
+    if unmapped != 0 { unmapped } else { closed }
+}
+
+/// The signal that stops a running vCPU, as ADR-0002 decides. It stays
+/// blocked in every thread and no handler is installed for it.
+@derive(Copy, Eq)
+pub struct StopSignal { priv number: i32 }
+
+/// Blocks `number` in this thread and in every thread it starts later. Call
+/// it once, before any other thread exists: a stop sent to a thread that
+/// does not block the signal ends the process.
+pub fn StopSignal.block(number: i32) -> StopSignal needs { Host } fails { std.os.Errno } {
+    if number < 1 || number > 64 { fail std.os.Errno { code: vmm_sys.EINVAL } }
+    Host.block(key(), number)
+    StopSignal { number }
+}
+
+pub fn StopSignal.number(s: StopSignal) -> i32 { s.number }
+
+/// Lets the signal through while this vCPU is inside `KVM_RUN`, and only
+/// there. Call it from the thread that runs the vCPU.
+pub fn Vcpu.accept(v: Vcpu, s: StopSignal) needs { Host } fails { std.os.Errno } {
+    Host.unmask_in_run(key(), v.fd.raw(), s.number)?
+}
+
+/// This thread's ID, for `StopSignal.send`.
+pub fn thread_id() -> i32 needs { Host } { Host.thread_id(key()) }
+
+/// Sends the signal to one thread. A vCPU running there returns
+/// `Interrupted`. Set the stop flag first: the signal only wakes the worker.
+/// Returns zero, or the error number.
+pub fn StopSignal.send(s: StopSignal, tid: i32) -> i32 needs { Host } { Host.send(key(), tid, s.number) }
+
+/// Takes every pending stop signal for this thread and returns how many.
+pub fn StopSignal.take(s: StopSignal) -> u64 needs { Host } { Host.take(key(), s.number) }

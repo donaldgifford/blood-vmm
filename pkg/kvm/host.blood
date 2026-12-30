@@ -1,0 +1,145 @@
+namespace kvm
+
+// The KVM and signal calls this package makes, behind one service.
+// `Host.Live` calls libc. `Host.Fake` in fake.blood has no kernel.
+// Descriptors are opened and closed through `vmm_sys`.
+
+priv const SIG_BLOCK: i32 = 0
+
+/// Proof that a call comes from this package.
+@derive(Copy)
+pub struct Key { priv sealed: u8 }
+
+priv fn key() -> Key { Key { sealed: 0 } }
+
+/// Host calls. Public so other packages can name it in `needs`. Keyed so
+/// only this package can call it. Descriptors are passed by number and stay
+/// owned by the caller.
+pub shareable service Host {
+    fn api_version(key: Key, kvm: i32) -> i32 fails { std.os.Errno };
+    fn check_extension(key: Key, kvm: i32, cap: u64) -> i32 fails { std.os.Errno };
+    fn run_len(key: Key, kvm: i32) -> u64 fails { std.os.Errno };
+    fn create_vm(key: Key, kvm: i32) -> i32 fails { std.os.Errno };
+    fn set_tss_addr(key: Key, vm: i32, addr: u64) fails { std.os.Errno };
+    /// A zero `len` removes the slot. Returns zero, or the error number.
+    fn set_slot(key: Key, vm: i32, slot: u32, gpa: u64, len: u64, addr: u64) -> i32;
+    fn create_vcpu(key: Key, vm: i32, id: u32) -> i32 fails { std.os.Errno };
+    fn get_regs(key: Key, vcpu: i32) -> kvm_bindings.x86_64.Regs fails { std.os.Errno };
+    fn set_regs(key: Key, vcpu: i32, regs: kvm_bindings.x86_64.Regs) fails { std.os.Errno };
+    fn get_sregs(key: Key, vcpu: i32) -> kvm_bindings.x86_64.Sregs fails { std.os.Errno };
+    fn set_sregs(key: Key, vcpu: i32, sregs: kvm_bindings.x86_64.Sregs) fails { std.os.Errno };
+    /// Inside `KVM_RUN`, use this thread's signal mask without `signal`.
+    fn unmask_in_run(key: Key, vcpu: i32, signal: i32) fails { std.os.Errno };
+    /// Returns zero, or the error number. `EINTR` is a signal, not a failure.
+    fn run(key: Key, vcpu: i32) -> i32;
+    fn block(key: Key, signal: i32);
+    fn thread_id(key: Key) -> i32;
+    /// Returns zero, or the error number.
+    fn send(key: Key, tid: i32, signal: i32) -> i32;
+    /// Takes every pending `signal` for this thread and returns how many.
+    fn take(key: Key, signal: i32) -> u64;
+}
+
+/// glibc `sigset_t`: 1024 bits.
+@repr(C) @derive(Copy)
+priv struct SigSet { bits: [u64; 16] }
+
+@repr(C) @derive(Copy)
+priv struct TimeSpec { sec: i64, nsec: i64 }
+
+priv fn sigset_empty() -> SigSet { SigSet { bits: [0; 16] } }
+
+/// A set holding one signal. Signal n is bit n - 1.
+priv fn sigset_of(signal: i32) -> SigSet {
+    let s = sigset_empty()
+    s.bits[0] = 1u64 << (signal.to_u64() - 1)
+    s
+}
+
+priv shareable extern service Raw {
+    fn ioctl_word(fd: i32, request: u64, ...arg: u64) -> i32 fails { std.os.Errno } = "ioctl";
+    fn ioctl_region(fd: i32, request: u64, ...value: kvm_bindings.x86_64.MemoryRegion) -> i32 fails { std.os.Errno } = "ioctl";
+    fn ioctl_regs(fd: i32, request: u64, ...value: kvm_bindings.x86_64.Regs) -> i32 fails { std.os.Errno } = "ioctl";
+    fn ioctl_regs_out(fd: i32, request: u64, ...mut value: kvm_bindings.x86_64.Regs) -> i32 fails { std.os.Errno } = "ioctl";
+    fn ioctl_sregs(fd: i32, request: u64, ...value: kvm_bindings.x86_64.Sregs) -> i32 fails { std.os.Errno } = "ioctl";
+    fn ioctl_sregs_out(fd: i32, request: u64, ...mut value: kvm_bindings.x86_64.Sregs) -> i32 fails { std.os.Errno } = "ioctl";
+    fn ioctl_sigmask(fd: i32, request: u64, ...value: kvm_bindings.x86_64.SignalMask) -> i32 fails { std.os.Errno } = "ioctl";
+    fn pthread_sigmask(how: i32, set: SigSet, mut old: SigSet) -> i32 = "pthread_sigmask";
+    fn sigtimedwait(set: SigSet, info: u64, timeout: TimeSpec) -> i32 fails { std.os.Errno } = "sigtimedwait";
+    fn tgkill(pid: i32, tid: i32, sig: i32) -> i32 fails { std.os.Errno } = "tgkill";
+    fn getpid() -> i32 = "getpid";
+    fn gettid() -> i32 = "gettid";
+}
+
+// A request with no argument still passes a zero third argument. KVM refuses
+// several of them with `EINVAL` when that register holds anything else.
+pub layer Host.Live: Host needs { Raw } {
+    fn api_version(key: Key, kvm: i32) -> i32 fails { std.os.Errno } {
+        Raw.ioctl_word(kvm, kvm_bindings.x86_64.KVM_GET_API_VERSION, 0)?
+    }
+    fn check_extension(key: Key, kvm: i32, cap: u64) -> i32 fails { std.os.Errno } {
+        Raw.ioctl_word(kvm, kvm_bindings.x86_64.KVM_CHECK_EXTENSION, cap)?
+    }
+    fn run_len(key: Key, kvm: i32) -> u64 fails { std.os.Errno } {
+        Raw.ioctl_word(kvm, kvm_bindings.x86_64.KVM_GET_VCPU_MMAP_SIZE, 0)?.to_u64()
+    }
+    fn create_vm(key: Key, kvm: i32) -> i32 fails { std.os.Errno } {
+        Raw.ioctl_word(kvm, kvm_bindings.x86_64.KVM_CREATE_VM, 0)?
+    }
+    fn set_tss_addr(key: Key, vm: i32, addr: u64) fails { std.os.Errno } {
+        let _ = Raw.ioctl_word(vm, kvm_bindings.x86_64.KVM_SET_TSS_ADDR, addr)?
+    }
+    fn set_slot(key: Key, vm: i32, slot: u32, gpa: u64, len: u64, addr: u64) -> i32 {
+        let reg = kvm_bindings.x86_64.MemoryRegion { slot, flags: 0, guest_phys_addr: gpa, memory_size: len, userspace_addr: addr }
+        try { let _ = Raw.ioctl_region(vm, kvm_bindings.x86_64.KVM_SET_USER_MEMORY_REGION, reg)?; 0 } catch { std.os.Errno { code } => code }
+    }
+    fn create_vcpu(key: Key, vm: i32, id: u32) -> i32 fails { std.os.Errno } {
+        Raw.ioctl_word(vm, kvm_bindings.x86_64.KVM_CREATE_VCPU, id.to_u64())?
+    }
+    fn get_regs(key: Key, vcpu: i32) -> kvm_bindings.x86_64.Regs fails { std.os.Errno } {
+        let regs = kvm_bindings.x86_64.Regs.zero()
+        let _ = Raw.ioctl_regs_out(vcpu, kvm_bindings.x86_64.KVM_GET_REGS, mut regs)?
+        regs
+    }
+    fn set_regs(key: Key, vcpu: i32, regs: kvm_bindings.x86_64.Regs) fails { std.os.Errno } {
+        let _ = Raw.ioctl_regs(vcpu, kvm_bindings.x86_64.KVM_SET_REGS, regs)?
+    }
+    fn get_sregs(key: Key, vcpu: i32) -> kvm_bindings.x86_64.Sregs fails { std.os.Errno } {
+        let sregs = kvm_bindings.x86_64.Sregs.zero()
+        let _ = Raw.ioctl_sregs_out(vcpu, kvm_bindings.x86_64.KVM_GET_SREGS, mut sregs)?
+        sregs
+    }
+    fn set_sregs(key: Key, vcpu: i32, sregs: kvm_bindings.x86_64.Sregs) fails { std.os.Errno } {
+        let _ = Raw.ioctl_sregs(vcpu, kvm_bindings.x86_64.KVM_SET_SREGS, sregs)?
+    }
+    fn unmask_in_run(key: Key, vcpu: i32, signal: i32) fails { std.os.Errno } {
+        // Blocking the empty set changes nothing and reports the current mask.
+        let now = sigset_empty()
+        let _ = Raw.pthread_sigmask(SIG_BLOCK, sigset_empty(), mut now)
+        let word = now.bits[0] & ~(1u64 << (signal.to_u64() - 1))
+        // The kernel's set is the first 64 signals, least significant byte first.
+        let set: [u8; 8] = [0; 8]
+        for i in 0..8u64 { set[i] = ((word >> (8 * i)) & 0xFF).to_u8() }
+        let mask = kvm_bindings.x86_64.SignalMask { len: 8, sigset: set }
+        let _ = Raw.ioctl_sigmask(vcpu, kvm_bindings.x86_64.KVM_SET_SIGNAL_MASK, mask)?
+    }
+    fn run(key: Key, vcpu: i32) -> i32 {
+        try { let _ = Raw.ioctl_word(vcpu, kvm_bindings.x86_64.KVM_RUN, 0)?; 0 } catch { std.os.Errno { code } => code }
+    }
+    fn block(key: Key, signal: i32) {
+        let old = sigset_empty()
+        let _ = Raw.pthread_sigmask(SIG_BLOCK, sigset_of(signal), mut old)
+    }
+    fn thread_id(key: Key) -> i32 { Raw.gettid() }
+    fn send(key: Key, tid: i32, signal: i32) -> i32 {
+        try { let _ = Raw.tgkill(Raw.getpid(), tid, signal)?; 0 } catch { std.os.Errno { code } => code }
+    }
+    fn take(key: Key, signal: i32) -> u64 {
+        let n: u64 = 0
+        loop {
+            let got = try { Raw.sigtimedwait(sigset_of(signal), 0, TimeSpec { sec: 0, nsec: 0 })? } catch { std.os.Errno { .. } => -1 }
+            if got != signal { return n }
+            n = n + 1
+        }
+    }
+}

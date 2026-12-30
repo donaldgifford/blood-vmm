@@ -1,0 +1,70 @@
+namespace vm_memory
+
+// Guest RAM. This package owns the mappings and adds guest addressing. It
+// does not depend on `kvm`: a slot borrows `Region.mapping`.
+
+pub const PAGE: u64 = 4096
+
+priv const MAX: u64 = 0xFFFFFFFFFFFFFFFF
+
+/// Why a region was refused.
+@derive(Copy, Eq, Show)
+pub enum Why { Empty, Unaligned, Wraps, Overlaps }
+
+@derive(Copy, Eq, Show)
+pub struct BadRegion { pub why: Why }
+
+/// A guest range that no region holds in full.
+@derive(Copy, Eq, Show)
+pub struct OutOfRange { pub gpa: u64 }
+
+/// Checks a range before anything is mapped. Both ends are page-aligned,
+/// because KVM refuses a slot that is not.
+priv fn check(gpa: u64, len: u64) fails { BadRegion } {
+    if len == 0 { fail BadRegion { why: .Empty } }
+    if gpa % PAGE != 0 || len % PAGE != 0 { fail BadRegion { why: .Unaligned } }
+    if len > MAX - gpa { fail BadRegion { why: .Wraps } }
+}
+
+/// One region of guest RAM: a mapping and the guest address it sits at.
+pub linear struct Region { priv map: vmm_sys.Mapping, priv gpa: u64 }
+
+/// Maps `len` bytes of zeroed RAM for guest address `gpa`.
+pub fn Region.new(gpa: u64, len: u64) -> Region needs { vmm_sys.Os } fails { std.os.Errno, BadRegion } {
+    check(gpa, len)?
+    Region { map: vmm_sys.Mapping.anonymous(len)?, gpa }
+}
+
+pub fn Region.gpa(r: Region) -> u64 { r.gpa }
+
+pub fn Region.len(r: Region) -> u64 { r.map.len() }
+
+/// The first guest address after the region.
+pub fn Region.end(r: Region) -> u64 { r.gpa + r.map.len() }
+
+/// True when `len` bytes at `gpa` lie inside the region.
+pub fn Region.holds(r: Region, gpa: u64, len: u64) -> bool {
+    gpa >= r.gpa && gpa - r.gpa <= r.map.len() && len <= r.map.len() - (gpa - r.gpa)
+}
+
+/// Lends the mapping, for a slot to borrow. While the loan lives the region
+/// cannot be freed.
+pub fn Region.mapping(r: Region) -> view vmm_sys.Mapping { r.map }
+
+/// Copies `data` to guest address `gpa`.
+pub fn Region.write(r: Region, gpa: u64, data: [u8]) needs { vmm_sys.Os } fails { OutOfRange } {
+    if !r.holds(gpa, data.len()) { fail OutOfRange { gpa } }
+    try { r.map.write(gpa - r.gpa, data)? } catch { vmm_sys.OutOfRange { .. } => fail OutOfRange { gpa } }
+}
+
+/// Copies `out.len()` bytes from guest address `gpa`.
+pub fn Region.read(r: Region, gpa: u64, mut out: [u8]) needs { vmm_sys.Os } fails { OutOfRange } {
+    if !r.holds(gpa, out.len()) { fail OutOfRange { gpa } }
+    try { r.map.read(gpa - r.gpa, mut out)? } catch { vmm_sys.OutOfRange { .. } => fail OutOfRange { gpa } }
+}
+
+/// Unmaps. Returns zero, or the error number when the host refuses.
+pub fn Region.free(move r: Region) -> i32 needs { vmm_sys.Os } {
+    let Region { map, .. } = move r
+    map.free()
+}

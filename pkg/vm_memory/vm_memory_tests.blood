@@ -1,0 +1,222 @@
+namespace vm_memory
+
+priv fn clean() -> bool needs { vmm_sys.Audit } {
+    vmm_sys.Audit.live_maps() == 0 && vmm_sys.Audit.bad_releases() == 0
+}
+
+/// The reason `Region.new` refuses a range, or `.None` when it maps.
+priv fn region_refused(gpa: u64, len: u64) -> Option<Why> needs { vmm_sys.Os } fails { std.os.Errno } {
+    try {
+        let r = Region.new(gpa, len)?
+        let _ = r.free()
+        .None
+    } catch {
+        BadRegion { why } => .Some(why)
+        _ => ?
+    }
+}
+
+/// The reason `Memory.add` refuses a range, or `.None` when it is added.
+priv fn add_refused(mut m: Memory, gpa: u64, len: u64) -> Option<Why> needs { vmm_sys.Os } fails { std.os.Errno } {
+    try { m.add(gpa, len)?; .None } catch {
+        BadRegion { why } => .Some(why)
+        _ => ?
+    }
+}
+
+/// The guest address a write was refused at, or `MAX` when it was taken.
+priv fn write_refused(m: Memory, gpa: u64, data: Vec<u8>) -> u64 needs { vmm_sys.Os } {
+    try { m.write(gpa, data)?; MAX } catch { OutOfRange { gpa } => gpa }
+}
+
+priv fn read_refused(m: Memory, gpa: u64, n: u64) -> u64 needs { vmm_sys.Os } {
+    let out: Vec<u8> = []
+    for _ in 0..n { out.push(0) }
+    try { m.read(gpa, mut out[0..n])?; MAX } catch { OutOfRange { gpa } => gpa }
+}
+
+/// Reads `n` bytes, or an empty list when the range is refused.
+priv fn bytes_at(m: Memory, gpa: u64, n: u64) -> Vec<u8> needs { vmm_sys.Os } {
+    let out: Vec<u8> = []
+    for _ in 0..n { out.push(0xFF) }
+    let ok = try { m.read(gpa, mut out[0..n])?; true } catch { OutOfRange { .. } => false }
+    if ok { out } else { [] }
+}
+
+/// Two regions with a hole between them: 0x1000..0x3000 and 0x8000..0x9000.
+priv fn two_regions() -> Memory needs { vmm_sys.Os } fails { std.os.Errno, BadRegion } {
+    let m = Memory.new()
+    try {
+        m.add(0x8000, PAGE)?
+        m.add(0x1000, 2 * PAGE)?
+    } catch {
+        std.os.Errno { code } => { let _ = m.free(); fail std.os.Errno { code } }
+        BadRegion { why } => { let _ = m.free(); fail BadRegion { why } }
+    }
+    m
+}
+
+/// Everything the tests ask of two regions, against whichever host is provided.
+priv fn two_regions_hold() -> bool needs { vmm_sys.Os } fails { std.os.Errno, BadRegion } {
+    let m = two_regions()?
+    let ok = m.count() == 2 && m.len() == 3 * PAGE
+    // Fresh RAM is zero.
+    ok = ok && bytes_at(m, 0x1000, 4) == [0, 0, 0, 0]
+    // First and last bytes of each region, and a write across a page inside one.
+    ok = ok && write_refused(m, 0x1000, [1, 2]) == MAX && bytes_at(m, 0x1000, 2) == [1, 2]
+    ok = ok && write_refused(m, 0x2FFE, [3, 4]) == MAX && bytes_at(m, 0x2FFE, 2) == [3, 4]
+    ok = ok && write_refused(m, 0x1FFF, [5, 6]) == MAX && bytes_at(m, 0x1FFF, 2) == [5, 6]
+    ok = ok && write_refused(m, 0x8FFF, [7]) == MAX && bytes_at(m, 0x8FFF, 1) == [7]
+    // The regions do not share bytes.
+    ok = ok && bytes_at(m, 0x8000, 2) == [0, 0]
+    // Below, in the hole, above, and off either end.
+    ok = ok && write_refused(m, 0xFFF, [1]) == 0xFFF
+    ok = ok && write_refused(m, 0x3000, [1]) == 0x3000
+    ok = ok && write_refused(m, 0x2FFF, [1, 2]) == 0x2FFF
+    ok = ok && write_refused(m, 0x9000, [1]) == 0x9000
+    ok = ok && write_refused(m, 0x8FFF, [1, 2]) == 0x8FFF
+    ok = ok && write_refused(m, MAX, [1]) == MAX - 0 && read_refused(m, MAX, 1) == MAX
+    ok = ok && read_refused(m, 0x2FFF, 2) == 0x2FFF && read_refused(m, 0x7FFF, 1) == 0x7FFF
+    // A refused write changed nothing.
+    ok = ok && bytes_at(m, 0x2FFF, 1) == [4]
+    let freed = m.free()
+    ok && freed == 0
+}
+
+test "a region that is empty, unaligned or wraps is refused before the host is asked" {
+    provide { vmm_sys.Ledger.Memory } {
+        provide { vmm_sys.Os.Fake } {
+            assert region_refused(0x1000, 0)? == .Some(.Empty)
+            assert region_refused(0x1001, PAGE)? == .Some(.Unaligned)
+            assert region_refused(0x1000, PAGE + 1)? == .Some(.Unaligned)
+            assert region_refused(0xFFFFFFFFFFFFF000, 2 * PAGE)? == .Some(.Wraps)
+            assert region_refused(0xFFFFFFFFFFFFF000, PAGE)? == .Some(.Wraps)
+            assert vmm_sys.Audit.trace() == ""
+            assert region_refused(0xFFFFFFFFFFFFE000, PAGE)? == .None
+            assert region_refused(0, PAGE)? == .None
+            assert clean()
+        }
+    }
+}
+
+test "a region knows its range" {
+    provide { vmm_sys.Ledger.Memory } {
+        provide { vmm_sys.Os.Fake } {
+            let r = Region.new(0x4000, 2 * PAGE)?
+            let ok = r.gpa() == 0x4000 && r.len() == 2 * PAGE && r.end() == 0x6000 && r.mapping().len() == 2 * PAGE
+            ok = ok && r.holds(0x4000, 2 * PAGE) && r.holds(0x5FFF, 1) && r.holds(0x6000, 0)
+            ok = ok && !r.holds(0x3FFF, 1) && !r.holds(0x5FFF, 2) && !r.holds(0x6000, 1) && !r.holds(0x6001, 0)
+            ok = ok && !r.holds(0x4000, MAX) && !r.holds(MAX, 1)
+            assert r.free() == 0
+            assert ok
+            assert clean()
+        }
+    }
+}
+
+test "an overlapping region is refused and adjacent ones are not" {
+    provide { vmm_sys.Ledger.Memory } {
+        provide { vmm_sys.Os.Fake } {
+            let m = Memory.new()
+            let got: Vec<Option<Why>> = []
+            let ok = try {
+                got.push(add_refused(mut m, 0x4000, 2 * PAGE)?)
+                // The same range, inside it, across each end, and around it.
+                got.push(add_refused(mut m, 0x4000, 2 * PAGE)?)
+                got.push(add_refused(mut m, 0x5000, PAGE)?)
+                got.push(add_refused(mut m, 0x3000, 2 * PAGE)?)
+                got.push(add_refused(mut m, 0x5000, 2 * PAGE)?)
+                got.push(add_refused(mut m, 0x3000, 4 * PAGE)?)
+                // Touching each end.
+                got.push(add_refused(mut m, 0x3000, PAGE)?)
+                got.push(add_refused(mut m, 0x6000, PAGE)?)
+                true
+            } catch { std.os.Errno { .. } => false }
+            let count = m.count()
+            assert m.free() == 0
+            assert ok
+            assert got == [.None, .Some(.Overlaps), .Some(.Overlaps), .Some(.Overlaps), .Some(.Overlaps), .Some(.Overlaps), .None, .None]
+            assert count == 3
+            assert vmm_sys.Audit.trace() == "map:8192 map:4096 map:4096 unmap:8192 unmap:4096 unmap:4096"
+            assert clean()
+        }
+    }
+}
+
+test "fake: two regions hold their own bytes and refuse every range outside them" {
+    provide { vmm_sys.Ledger.Memory } {
+        provide { vmm_sys.Os.Fake } {
+            assert two_regions_hold()?
+            assert clean()
+        }
+    }
+}
+
+test "regions are lent in the order added, and a missing index is refused" {
+    provide { vmm_sys.Ledger.Memory } {
+        provide { vmm_sys.Os.Fake } {
+            let m = two_regions()?
+            let first = try { m.at(0)?.gpa() } catch { NoRegion { .. } => 0 }
+            let second = try { m.at(1)?.gpa() } catch { NoRegion { .. } => 0 }
+            let missing = try { m.at(2)?.gpa() } catch { NoRegion { index } => 1000 + index }
+            assert m.free() == 0
+            assert first == 0x8000 && second == 0x1000 && missing == 1002
+        }
+    }
+}
+
+test "a mapping that fails on the second region leaves the first in place" {
+    provide { vmm_sys.Ledger.Memory } {
+        provide { vmm_sys.Os.Fake } {
+            vmm_sys.Audit.fail_at(vmm_sys.AT_MAP, 2, vmm_sys.ENOMEM)
+            let code = try { two_regions()?.free() } catch {
+                std.os.Errno { code } => code
+                BadRegion { .. } => -1
+            }
+            assert code == vmm_sys.ENOMEM
+            assert vmm_sys.Audit.faults_fired() == 1
+            assert clean()
+        }
+    }
+}
+
+test "a failed unmap is reported and the other regions are still freed" {
+    provide { vmm_sys.Ledger.Memory } {
+        provide { vmm_sys.Os.Fake } {
+            let m = two_regions()?
+            vmm_sys.Audit.fail_at(vmm_sys.AT_UNMAP, 1, vmm_sys.EINVAL)
+            assert m.free() == vmm_sys.EINVAL
+            assert vmm_sys.Audit.live_maps() == 1
+            assert vmm_sys.Audit.trace() == "map:4096 map:8192 FAILED_unmap:4096 unmap:8192"
+        }
+    }
+}
+
+test "an empty memory frees cleanly" {
+    provide { vmm_sys.Ledger.Memory } {
+        provide { vmm_sys.Os.Fake } {
+            let m = Memory.new()
+            let ok = m.count() == 0 && m.len() == 0 && write_refused(m, 0, [1]) == 0
+            assert m.free() == 0
+            assert ok
+            assert vmm_sys.Audit.trace() == ""
+        }
+    }
+}
+
+test "linux: two regions hold their own bytes and refuse every range outside them" {
+    provide { vmm_sys.Os.Live } {
+        assert two_regions_hold()?
+    }
+}
+
+test "linux: a region maps where a slot can borrow it" {
+    provide { vmm_sys.Os.Live } {
+        let r = Region.new(0x100000, 16 * PAGE)?
+        let addr = r.mapping().span().addr()
+        let len = r.mapping().span().len()
+        assert r.free() == 0
+        assert addr != 0 && addr % PAGE == 0
+        assert len == 16 * PAGE
+    }
+}

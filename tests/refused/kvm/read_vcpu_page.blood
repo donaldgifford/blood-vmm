@@ -1,0 +1,5 @@
+namespace consumer
+
+pub fn refused(v: kvm.Vcpu) -> u64 {
+    v.page.len()
+}

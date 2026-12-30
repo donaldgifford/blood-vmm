@@ -1,0 +1,8 @@
+# case diagnostic [text the diagnostic must contain]. See ../kvm/cases.txt.
+accepted ok
+add_while_region_lent live_view `m` while view `lent` borrows it
+drop_memory linear_not_consumed `m`
+forge_region privacy_violation
+free_while_pinned live_view `m` while view `pin` borrows it
+free_while_region_lent live_view `m` while view `lent` borrows it
+take_mapping_out privacy_violation

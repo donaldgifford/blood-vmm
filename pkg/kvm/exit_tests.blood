@@ -1,0 +1,292 @@
+namespace kvm
+
+// Exit records built by hand in a fake run page. The offsets come from
+// kvm_bindings, which the C oracle checks against the kernel headers.
+
+priv const PAGE_LEN: u64 = 8192
+priv const DATA_AT: u64 = 4096
+
+/// `bytes` bytes of `value`, least significant first, at `at`.
+@derive(Copy)
+priv struct Put { at: u64, bytes: u64, value: u64 }
+
+priv fn put(at: u64, bytes: u64, value: u64) -> Put { Put { at, bytes, value } }
+
+/// What reading one record gave.
+priv struct Parsed {
+    /// `.None` when the record was refused.
+    event: Option<Event>
+    why: Option<Why>
+    /// The size of the reply the exit owed, or zero.
+    owed: u64
+    /// Whether a wrong-sized answer came back.
+    refused_wrong_size: bool
+    /// The bytes at the reply's place after the answers.
+    landed: Vec<u8>
+}
+
+priv fn page_vcpu(len: u64) -> Vcpu needs { vmm_sys.Os, vmm_sys.Ledger } fails { std.os.Errno } {
+    let raw = vmm_sys.Ledger.next_fd()
+    vmm_sys.Ledger.fd_opened(raw)
+    let fd = vmm_sys.Fd.adopt(raw)
+    let page = try { vmm_sys.Mapping.anonymous(len)? } catch { std.os.Errno { code } => { let _ = fd.close(); fail std.os.Errno { code } } }
+    Vcpu { fd: move fd, page: move page, runs: 0 }
+}
+
+priv fn write_puts(v: Vcpu, puts: Vec<Put>) needs { vmm_sys.Os } fails { vmm_sys.OutOfRange } {
+    for p in puts {
+        let bytes: Vec<u8> = []
+        for i in 0..p.bytes { bytes.push(((p.value >> (8 * i)) & 0xFF).to_u8()) }
+        v.page.write(p.at, bytes)?
+    }
+}
+
+priv fn fill(n: u64, first: u8) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for i in 0..n { out.push(first + i.to_u8()) }
+    out
+}
+
+/// Gives a reply. With `wrong_first`, a too-long answer is tried first.
+priv fn settle(move reply: Reply, wrong_first: bool) -> (bool, u64, u64) needs { vmm_sys.Os } {
+    let at = reply.at
+    let size = reply.size()
+    let came_back = false
+    let now = if wrong_first {
+        match reply.give(fill(size + 1, 0xE0)) {
+            .Err(back) => { came_back = true; back }
+            .Ok(_) => return (false, at, size)
+        }
+    } else { reply }
+    if wrong_first {
+        // Leave the reply unanswered, to see that nothing was written.
+        let Reply { .. } = move now
+        return (came_back, at, size)
+    }
+    match now.give(fill(size, 0xA0)) {
+        .Ok(_) => ()
+        .Err(back) => { let Reply { .. } = move back }
+    }
+    (came_back, at, size)
+}
+
+/// Reads one record from a page of `len` bytes holding `puts`.
+priv fn parse(len: u64, puts: Vec<Put>, wrong_first: bool) -> Parsed needs { vmm_sys.Os, vmm_sys.Ledger } fails { std.os.Errno } {
+    let v = page_vcpu(len)?
+    let wrote = try { write_puts(v, puts)?; true } catch { vmm_sys.OutOfRange { .. } => false }
+    if !wrote {
+        let _ = v.close()
+        fail std.os.Errno { code: vmm_sys.EINVAL }
+    }
+    let out = Parsed { event: .None, why: .None, owed: 0, refused_wrong_size: false, landed: [] }
+    let place: (u64, u64) = (0, 0)
+    try {
+        let (event, owed) = read_exit(v)?.split()
+        out.event = .Some(event)
+        match owed {
+            .Some(reply) => {
+                let (came_back, at, size) = settle(move reply, wrong_first)
+                out.refused_wrong_size = came_back
+                out.owed = size
+                place = (at, size)
+            }
+            .None => ()
+        }
+    } catch {
+        BadExit { why } => { out.why = .Some(why) }
+    }
+    if place.1 != 0 {
+        let landed: Vec<u8> = []
+        for _ in 0..place.1 { landed.push(0xFF) }
+        let read = try { v.page.read(place.0, mut landed[0..place.1])?; true } catch { vmm_sys.OutOfRange { .. } => false }
+        if read { out.landed = landed }
+    }
+    let closed = v.close()
+    if closed != 0 { fail std.os.Errno { code: closed } }
+    out
+}
+
+priv fn io_record(direction: u8, width: u8, port: u16, count: u32, at: u64) -> Vec<Put> {
+    [
+        put(kvm_bindings.x86_64.RUN_EXIT_REASON, 4, kvm_bindings.x86_64.KVM_EXIT_IO.to_u64()),
+        put(kvm_bindings.x86_64.RUN_IO_DIRECTION, 1, direction.to_u64()),
+        put(kvm_bindings.x86_64.RUN_IO_SIZE, 1, width.to_u64()),
+        put(kvm_bindings.x86_64.RUN_IO_PORT, 2, port.to_u64()),
+        put(kvm_bindings.x86_64.RUN_IO_COUNT, 4, count.to_u64()),
+        put(kvm_bindings.x86_64.RUN_IO_DATA_OFFSET, 8, at),
+    ]
+}
+
+priv fn mmio_record(addr: u64, len: u64, is_write: u8, data: u64) -> Vec<Put> {
+    [
+        put(kvm_bindings.x86_64.RUN_EXIT_REASON, 4, kvm_bindings.x86_64.KVM_EXIT_MMIO.to_u64()),
+        put(kvm_bindings.x86_64.RUN_MMIO_PHYS_ADDR, 8, addr),
+        put(kvm_bindings.x86_64.RUN_MMIO_DATA, 8, data),
+        put(kvm_bindings.x86_64.RUN_MMIO_LEN, 4, len),
+        put(kvm_bindings.x86_64.RUN_MMIO_IS_WRITE, 1, is_write.to_u64()),
+    ]
+}
+
+priv fn reason_only(reason: u32) -> Vec<Put> { [put(kvm_bindings.x86_64.RUN_EXIT_REASON, 4, reason.to_u64())] }
+
+/// The reason a record was refused, when it was.
+priv fn refused(len: u64, puts: Vec<Put>) -> Option<Why> needs { vmm_sys.Os, vmm_sys.Ledger } fails { std.os.Errno } {
+    let got = parse(len, puts, false)?
+    if got.event is .Some(_) { return .None }
+    got.why
+}
+
+priv fn clean_page() -> bool needs { vmm_sys.Audit } {
+    vmm_sys.Audit.open_fds() == 0 && vmm_sys.Audit.live_maps() == 0 && vmm_sys.Audit.bad_releases() == 0
+}
+
+test "exit: port output carries its byte" {
+    provide { vmm_sys.Ledger.Memory } {
+        provide { vmm_sys.Os.Fake } {
+            let puts = io_record(kvm_bindings.x86_64.KVM_EXIT_IO_OUT, 1, 0xE9, 1, DATA_AT)
+            puts.push(put(DATA_AT, 1, 0x42))
+            let got = parse(PAGE_LEN, puts, false)?
+            assert got.event == .Some(.IoOut { port: 0xE9, width: 1, count: 1, data: [0x42] })
+            assert got.owed == 0
+            assert clean_page()
+        }
+    }
+}
+
+test "exit: repeated wide output copies width times count bytes" {
+    provide { vmm_sys.Ledger.Memory } {
+        provide { vmm_sys.Os.Fake } {
+            let puts = io_record(kvm_bindings.x86_64.KVM_EXIT_IO_OUT, 2, 0x1F0, 3, DATA_AT)
+            puts.push(put(DATA_AT, 6, 0x060504030201))
+            let got = parse(PAGE_LEN, puts, false)?
+            assert got.event == .Some(.IoOut { port: 0x1F0, width: 2, count: 3, data: [1, 2, 3, 4, 5, 6] })
+        }
+    }
+}
+
+test "exit: port input is answered at the data offset" {
+    provide { vmm_sys.Ledger.Memory } {
+        provide { vmm_sys.Os.Fake } {
+            let got = parse(PAGE_LEN, io_record(kvm_bindings.x86_64.KVM_EXIT_IO_IN, 4, 0xCFC, 2, DATA_AT), false)?
+            assert got.event == .Some(.IoIn { port: 0xCFC, width: 4, count: 2 })
+            assert got.owed == 8
+            assert got.landed == fill(8, 0xA0)
+            assert clean_page()
+        }
+    }
+}
+
+test "exit: a wrong-sized reply comes back and writes nothing" {
+    provide { vmm_sys.Ledger.Memory } {
+        provide { vmm_sys.Os.Fake } {
+            let got = parse(PAGE_LEN, io_record(kvm_bindings.x86_64.KVM_EXIT_IO_IN, 2, 0x60, 1, DATA_AT), true)?
+            assert got.refused_wrong_size
+            assert got.owed == 2
+            assert got.landed == [0, 0]
+        }
+    }
+}
+
+test "exit: MMIO write carries its bytes" {
+    provide { vmm_sys.Ledger.Memory } {
+        provide { vmm_sys.Os.Fake } {
+            let got = parse(PAGE_LEN, mmio_record(0xFEE00000, 4, 1, 0x44332211), false)?
+            assert got.event == .Some(.MmioWrite { addr: 0xFEE00000, data: [0x11, 0x22, 0x33, 0x44] })
+        }
+    }
+}
+
+test "exit: MMIO read is answered in the record" {
+    provide { vmm_sys.Ledger.Memory } {
+        provide { vmm_sys.Os.Fake } {
+            let got = parse(PAGE_LEN, mmio_record(0xD0000000, 8, 0, 0), false)?
+            assert got.event == .Some(.MmioRead { addr: 0xD0000000, len: 8 })
+            assert got.owed == 8
+            assert got.landed == fill(8, 0xA0)
+        }
+    }
+}
+
+test "exit: halt, shutdown, interrupt, fail-entry, internal error and unknown" {
+    provide { vmm_sys.Ledger.Memory } {
+        provide { vmm_sys.Os.Fake } {
+            assert parse(PAGE_LEN, reason_only(kvm_bindings.x86_64.KVM_EXIT_HLT), false)?.event == .Some(.Halt)
+            assert parse(PAGE_LEN, reason_only(kvm_bindings.x86_64.KVM_EXIT_SHUTDOWN), false)?.event == .Some(.Shutdown)
+            assert parse(PAGE_LEN, reason_only(kvm_bindings.x86_64.KVM_EXIT_INTR), false)?.event == .Some(.Interrupted)
+            let fail_entry = reason_only(kvm_bindings.x86_64.KVM_EXIT_FAIL_ENTRY)
+            fail_entry.push(put(kvm_bindings.x86_64.RUN_FAIL_REASON, 8, 0x80000021))
+            fail_entry.push(put(kvm_bindings.x86_64.RUN_FAIL_CPU, 4, 3))
+            assert parse(PAGE_LEN, fail_entry, false)?.event == .Some(.FailEntry { reason: 0x80000021, cpu: 3 })
+            let internal = reason_only(kvm_bindings.x86_64.KVM_EXIT_INTERNAL_ERROR)
+            internal.push(put(kvm_bindings.x86_64.RUN_INTERNAL_SUBERROR, 4, 1))
+            assert parse(PAGE_LEN, internal, false)?.event == .Some(.InternalError { suberror: 1 })
+            assert parse(PAGE_LEN, reason_only(99), false)?.event == .Some(.Unknown { reason: 99 })
+            assert clean_page()
+        }
+    }
+}
+
+test "exit: a page cut short at each field is refused as truncated" {
+    provide { vmm_sys.Ledger.Memory } {
+        provide { vmm_sys.Os.Fake } {
+            // No room for the exit reason.
+            assert refused(8, [])? == .Some(.Truncated)
+            // The reason fits, the I/O record does not.
+            for len in [32u64, 33, 34, 36, 40, 47] {
+                assert refused(len, reason_only(kvm_bindings.x86_64.KVM_EXIT_IO))? == .Some(.Truncated)
+            }
+            for len in [39u64, 48, 51] {
+                assert refused(len, reason_only(kvm_bindings.x86_64.KVM_EXIT_MMIO))? == .Some(.Truncated)
+            }
+            // A valid length, and no room for the direction that follows it.
+            let cut = reason_only(kvm_bindings.x86_64.KVM_EXIT_MMIO)
+            cut.push(put(kvm_bindings.x86_64.RUN_MMIO_LEN, 4, 4))
+            assert refused(52, cut)? == .Some(.Truncated)
+            assert refused(39, reason_only(kvm_bindings.x86_64.KVM_EXIT_FAIL_ENTRY))? == .Some(.Truncated)
+            assert clean_page()
+        }
+    }
+}
+
+test "exit: invalid directions, widths and counts are refused" {
+    provide { vmm_sys.Ledger.Memory } {
+        provide { vmm_sys.Os.Fake } {
+            assert refused(PAGE_LEN, io_record(2, 1, 0xE9, 1, DATA_AT))? == .Some(.Direction)
+            for width in [0u8, 3, 5, 8] {
+                assert refused(PAGE_LEN, io_record(kvm_bindings.x86_64.KVM_EXIT_IO_OUT, width, 0xE9, 1, DATA_AT))? == .Some(.Width)
+            }
+            assert refused(PAGE_LEN, io_record(kvm_bindings.x86_64.KVM_EXIT_IO_IN, 1, 0xE9, 0, DATA_AT))? == .Some(.Count)
+        }
+    }
+}
+
+test "exit: data outside the page or inside the record is refused" {
+    provide { vmm_sys.Ledger.Memory } {
+        provide { vmm_sys.Os.Fake } {
+            let out = kvm_bindings.x86_64.KVM_EXIT_IO_OUT
+            // Inside the exit union.
+            assert refused(PAGE_LEN, io_record(out, 1, 0xE9, 1, 100))? == .Some(.Range)
+            assert refused(PAGE_LEN, io_record(out, 1, 0xE9, 1, kvm_bindings.x86_64.RUN_EXIT_END - 1))? == .Some(.Range)
+            // Past the page, and running off its end.
+            assert refused(PAGE_LEN, io_record(out, 1, 0xE9, 1, PAGE_LEN + 1))? == .Some(.Range)
+            assert refused(PAGE_LEN, io_record(out, 1, 0xE9, 1, PAGE_LEN))? == .Some(.Range)
+            assert refused(PAGE_LEN, io_record(out, 4, 0xE9, 2, PAGE_LEN - 7))? == .Some(.Range)
+            assert refused(PAGE_LEN, io_record(out, 4, 0xE9, 0xFFFFFFFF, DATA_AT))? == .Some(.Range)
+            assert refused(PAGE_LEN, io_record(out, 1, 0xE9, 1, 0xFFFFFFFFFFFFFFFF))? == .Some(.Range)
+            // The last byte of the page is in range, and so is the first after the union.
+            assert refused(PAGE_LEN, io_record(out, 4, 0xE9, 2, PAGE_LEN - 8))? == .None
+            assert refused(PAGE_LEN, io_record(out, 1, 0xE9, 1, kvm_bindings.x86_64.RUN_EXIT_END))? == .None
+        }
+    }
+}
+
+test "exit: MMIO lengths zero and nine are refused" {
+    provide { vmm_sys.Ledger.Memory } {
+        provide { vmm_sys.Os.Fake } {
+            assert refused(PAGE_LEN, mmio_record(0x1000, 0, 1, 0))? == .Some(.MmioLen)
+            assert refused(PAGE_LEN, mmio_record(0x1000, 9, 0, 0))? == .Some(.MmioLen)
+            assert refused(PAGE_LEN, mmio_record(0x1000, 0xFFFFFFFF, 0, 0))? == .Some(.MmioLen)
+            assert refused(PAGE_LEN, mmio_record(0x1000, 8, 1, 0))? == .None
+        }
+    }
+}

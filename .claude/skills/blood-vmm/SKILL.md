@@ -61,6 +61,13 @@ Borrowing across packages, all from `spikes/p04b`:
 - A layer with linear state cannot be provided directly inside a `fork` block (`worker_violation`). Put the `provide` in a function the `fork` calls.
 - A layer for a `shareable service` cannot need `std.Unsafe`. Move bytes with a `memcpy` binding in its `extern service`.
 - A workspace member must be a real directory inside the workspace. `../other` and symlinks are refused. Spikes that share code share a workspace.
+- A layer operation cannot take a `mut` borrow of layer state, so a layer cannot run a vCPU it holds. `Vcpu.run` needs `mut` to keep a second run out while a reply is owed. Keep the vCPU as a local of the worker function. A layer operation can return a linear value, such as a new vCPU.
+- A value that borrows another cannot be moved into the same call as the value it borrows (`live_view`). End the borrower in one call, then release the lender.
+- A `priv` layer is private to its file, not its package. Put a test-only layer in the test file that provides it.
+- `Vec.insert` can fail, which would lose a linear element. Use `push`.
+- A `catch` that names one failure passes the rest on with `_ => ?`.
+- Mark a test that needs hardware with `@tag("kvm")` and leave it out with `--skip-tag kvm`. A test that skips inside its body draws the `conditional_assert` lint warning.
+- `blood map --deps` names directories under a nested workspace member, such as `pkg/kvm_bindings/x86_64`. `tools/depcheck` cuts each side back to its member.
 - `?` cannot leave a live linear value behind (`linear_not_consumed`). Catch the failure with `try`, release the value, then `fail` again. For several fallible steps on one owner, put them in a helper that borrows it.
 - A C structure that ends in a flexible array member, such as `kvm_signal_mask`, has a C `sizeof` of its header only. Compare the Blood layout with the header size plus the tail.
 - A buffer for a `mut out: [u8]` parameter is a `Vec<u8>` passed as `mut buf[0..n]`. A `[u8]` binding cannot be passed as `mut`.

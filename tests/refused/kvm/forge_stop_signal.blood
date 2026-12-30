@@ -1,0 +1,6 @@
+namespace consumer
+
+pub fn refused() -> i32 needs { kvm.Host } {
+    let sig = kvm.StopSignal { number: 9 }
+    sig.send(1)
+}

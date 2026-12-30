@@ -45,6 +45,24 @@ pub const KVM_EXIT_INTERNAL_ERROR: u32 = 17
 pub const KVM_EXIT_IO_IN: u8 = 0
 pub const KVM_EXIT_IO_OUT: u8 = 1
 
+// Byte offsets in the run page, for code that reads it without a `Run` value.
+pub const RUN_IMMEDIATE_EXIT: u64 = 1
+pub const RUN_EXIT_REASON: u64 = 8
+pub const RUN_EXIT: u64 = 32
+pub const RUN_EXIT_END: u64 = 288
+pub const RUN_IO_DIRECTION: u64 = 32
+pub const RUN_IO_SIZE: u64 = 33
+pub const RUN_IO_PORT: u64 = 34
+pub const RUN_IO_COUNT: u64 = 36
+pub const RUN_IO_DATA_OFFSET: u64 = 40
+pub const RUN_MMIO_PHYS_ADDR: u64 = 32
+pub const RUN_MMIO_DATA: u64 = 40
+pub const RUN_MMIO_LEN: u64 = 48
+pub const RUN_MMIO_IS_WRITE: u64 = 52
+pub const RUN_FAIL_REASON: u64 = 32
+pub const RUN_FAIL_CPU: u64 = 40
+pub const RUN_INTERNAL_SUBERROR: u64 = 32
+
 @repr(C) @derive(Copy)
 pub struct MemoryRegion {
     pub slot: u32

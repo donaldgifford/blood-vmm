@@ -1,0 +1,17 @@
+namespace consumer
+
+priv fn two() -> vm_memory.Memory needs { vmm_sys.Os } fails { std.os.Errno, vm_memory.BadRegion } {
+    let m = vm_memory.Memory.new()
+    try { m.add(0x1000, 4096)? } catch {
+        std.os.Errno { code } => { let _ = m.free(); fail std.os.Errno { code } }
+        vm_memory.BadRegion { why } => { let _ = m.free(); fail vm_memory.BadRegion { why } }
+    }
+    m
+}
+
+pub fn accepted() -> i32 needs { vmm_sys.Os } fails { std.os.Errno, vm_memory.BadRegion } {
+    let m = two()?
+    let wrote = try { m.write(0x1000, [1, 2, 3])?; 0 } catch { vm_memory.OutOfRange { .. } => 1 }
+    let len = try { m.at(0)?.mapping().len() } catch { vm_memory.NoRegion { .. } => 0 }
+    wrote + m.free() + (len - 4096).to_i32()
+}
