@@ -56,6 +56,10 @@ do not already rely on.
 During each pause the other thread waits and then checks that the guest
 made no exit and that the worker did not enter it.
 
+`lifecycles` also compares descriptor, mapping and thread counts with a
+baseline. Under load the thread pool can add threads, which adds a few
+mappings once. The runner accepts that and prints both numbers.
+
 ## Planted defects
 
 Six edits to `session.blood`, each of which must make a run fail: no signal,

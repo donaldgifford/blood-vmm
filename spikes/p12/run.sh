@@ -82,7 +82,7 @@ run_shapes() {
 }
 
 run_app() {
-  local dir out status profile
+  local dir out status profile maps threads
   note "== app: check and lint against the real packages"
   dir="$(stage app)"
   out="$(cd "${dir}" && blood --db "${dir}.db" check 2>&1 || true)"
@@ -122,7 +122,17 @@ run_app() {
     status=0
     out="$(timeout "${LIMIT}" "${dir}/app-${profile}" lifecycles 2>&1)" || status=$?
     expect "50 sessions: exit status and failed sessions" "0 0" "${status} $(field "${out}" bad)"
-    expect "50 sessions: no descriptor or mapping growth" "0 0" "$(field "${out}" fd_growth) $(field "${out}" map_growth)"
+    expect "50 sessions: no descriptor growth" "0" "$(field "${out}" fd_growth)"
+    # A session that leaked would leave two mappings each, 100 in all. The
+    # pool may start a thread, which adds a few mappings once.
+    maps="$(field "${out}" map_growth)"
+    threads="$(field "${out}" thread_growth)"
+    if [[ "${maps}" == 0 ]]; then
+      expect "50 sessions: no mapping growth" "0" "${maps}"
+    else
+      expect "50 sessions: mapping growth of ${maps} came with ${threads} new threads and is under one per session" "1" \
+        "$(( threads > 0 && maps < 50 ? 1 : 0 ))"
+    fi
     expect "50 sessions: at most one late signal each, none left" "1 0" \
       "$(( $(field "${out}" most_late_in_one) <= 1 ? 1 : 0 )) $(field "${out}" leftover_signals)"
     note "        late signals in 50 sessions: $(field "${out}" late_signals)"

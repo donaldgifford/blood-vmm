@@ -108,6 +108,12 @@ priv fn map_count() -> u64 needs { std.sys.Fs } fails { std.sys.IoError, std.Mal
     std.sys.Fs.read_text("/proc/self/maps")?.split("\n").len()
 }
 
+/// Threads in this process. The pool adds one when it is busy, and each
+/// brings a stack and its guard into the mapping count.
+priv fn thread_count() -> u64 needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.fs_ops.walk_dir("/proc/self/task")?.len()
+}
+
 priv fn report(s: Shown) -> str {
     "code=${s.code}\npaused=${s.paused}\nran_while_paused=${s.ran_while_paused}\nentered_while_paused=${s.entered_while_paused}\nresumed=${s.resumed}\nexits=${s.exits}\nlate_signals=${s.late}\n"
 }
@@ -116,6 +122,7 @@ priv fn lifecycles(sig: kvm.StopSignal) -> str needs { kvm.Host, vmm_sys.Os, std
     for _ in 0..5u64 { let _ = one(sig, 3, false, false) }
     let fds0 = fd_count()?
     let maps0 = map_count()?
+    let threads0 = thread_count()?
     let bad: u64 = 0
     let late: u64 = 0
     let most_late: u64 = 0
@@ -129,7 +136,7 @@ priv fn lifecycles(sig: kvm.StopSignal) -> str needs { kvm.Host, vmm_sys.Os, std
             if first_bad == "none" { first_bad = "n:$n code:${s.code} paused:${s.paused} resumed:${s.resumed} ran:${s.ran_while_paused} entered:${s.entered_while_paused}" }
         }
     }
-    "lifecycles=$LIFECYCLES\nbad=$bad\nfirst_bad=$first_bad\nlate_signals=$late\nmost_late_in_one=$most_late\nfd_growth=${fd_count()? - fds0}\nmap_growth=${map_count()? - maps0}\nleftover_signals=${sig.take()}\n"
+    "lifecycles=$LIFECYCLES\nbad=$bad\nfirst_bad=$first_bad\nlate_signals=$late\nmost_late_in_one=$most_late\nfd_growth=${fd_count()? - fds0}\nmap_growth=${map_count()? - maps0}\nthread_growth=${thread_count()? - threads0}\nleftover_signals=${sig.take()}\n"
 }
 
 priv fn run(what: str) -> str needs { kvm.Host, vmm_sys.Os, std.tasks.Tasks, std.sys.Fs } {
