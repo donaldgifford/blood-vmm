@@ -34,6 +34,7 @@ this project adheres to [Semantic Versioning](https://semver.org/).
 - Record P06 and P07 and mark C06 and kvm as Pure
 - Record P08 and mark C07, C08 and machine as Pure
 - Record P11 and note its refinements to ADR-0001
+- *(adr)* Propose ADR-0002 for the vCPU stop path
 
 ### Miscellaneous Tasks
 
