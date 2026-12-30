@@ -1,0 +1,17 @@
+namespace consumer
+
+priv layer Devices.Quiet: vm_device.Devices {
+    fn read(device: u32, offset: u64, mut data: [u8]) { for i in 0..data.len() { data[i] = 0 } }
+    fn write(device: u32, offset: u64, data: [u8]) { }
+}
+
+// The compiler does not let a layer take a local that has interior
+// mutability, so the teardown counter comes in as a parameter of the
+// function that provides the machine. This case records the rule: a
+// toolchain that lifts it will show up here.
+pub fn local_teardown() -> u64 needs { kvm.Host, vmm_sys.Os } fails { std.os.Errno, kvm.WrongApi, vm_memory.BadRegion } {
+    let t = machine.Teardown.new()
+    provide { Devices.Quiet } {
+        provide { machine.Machine.Up([machine.Ram { gpa: 0, len: 0x4000 }], t) } { machine.Machine.ram_len() }
+    }
+}

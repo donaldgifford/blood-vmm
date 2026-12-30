@@ -1,0 +1,125 @@
+namespace machine
+
+/// What an unclaimed read returns in every byte, as an empty bus does on a PC.
+pub const OPEN_BUS: u8 = 0xFF
+
+/// Why a vCPU stopped running.
+@derive(Copy, Eq, Show)
+pub enum Outcome {
+    /// The guest executed a halt.
+    Halted,
+    /// The guest shut down or reset.
+    Shutdown,
+    /// A stop was requested through the handle.
+    Stopped,
+    FailEntry { reason: u64, cpu: u32 },
+    InternalError { suberror: u32 },
+    Unknown { reason: u32 },
+}
+
+/// The two buses an exit is routed to.
+pub struct Buses { pub ports: vm_device.Bus, pub mmio: vm_device.Bus }
+
+pub fn Buses.new() -> Buses { Buses { ports: vm_device.Bus.new(), mmio: vm_device.Bus.new() } }
+
+/// Writes to the device that claims the access. A write no device claims is
+/// dropped, and so is one with a width the bus does not carry. Returns
+/// whether a device took it.
+priv fn write_or_drop(bus: vm_device.Bus, addr: u64, data: [u8]) -> bool needs { vm_device.Devices } {
+    try { bus.write(addr, data)?; true } catch {
+        vm_device.Unclaimed { .. } => false
+        vm_device.BadWidth { .. } => false
+    }
+}
+
+/// Reads from the device that claims the access. A read no device claims
+/// leaves `data` as it came, filled with `OPEN_BUS`. Returns whether a
+/// device answered.
+priv fn read_or_open(bus: vm_device.Bus, addr: u64, mut data: [u8]) -> bool needs { vm_device.Devices } {
+    try { bus.read(addr, mut data)?; true } catch {
+        vm_device.Unclaimed { .. } => false
+        vm_device.BadWidth { .. } => false
+    }
+}
+
+/// Builds the answer to an input exit and gives it. `width` bytes are read
+/// `count` times from the same address, as a string input does.
+priv fn answer(move reply: kvm.Reply, bus: vm_device.Bus, addr: u64, width: u64) needs { vm_device.Devices, vmm_sys.Os } {
+    let data: Vec<u8> = []
+    for _ in 0..reply.size() { data.push(OPEN_BUS) }
+    let at: u64 = 0
+    while width != 0 && at + width <= data.len() {
+        let _ = read_or_open(bus, addr, mut data[at..at + width])
+        at = at + width
+    }
+    give(move reply, data)
+}
+
+/// The answer is the reply's own size, so it is taken. Should it come back,
+/// it is given again: a reply has no other way to end.
+priv fn give(move reply: kvm.Reply, data: Vec<u8>) needs { vmm_sys.Os } {
+    match reply.give(data) { .Ok(_) => (), .Err(back) => give(move back, data) }
+}
+
+/// Routes one exit. Returns the outcome when the exit ends the run.
+priv fn dispatch(event: kvm.Event, move owed: Option<kvm.Reply>, buses: Buses) -> Option<Outcome> needs { vm_device.Devices, vmm_sys.Os } {
+    match event {
+        .IoOut { port, width, data, .. } => {
+            let w = width.to_u64()
+            let at: u64 = 0
+            while w != 0 && at + w <= data.len() {
+                let _ = write_or_drop(buses.ports, port.to_u64(), data[at..at + w])
+                at = at + w
+            }
+        }
+        .IoIn { port, width, .. } => {
+            match owed { .Some(reply) => answer(move reply, buses.ports, port.to_u64(), width.to_u64()), .None => () }
+            return .None
+        }
+        .MmioWrite { addr, data } => { let _ = write_or_drop(buses.mmio, addr, data) }
+        .MmioRead { addr, len } => {
+            match owed { .Some(reply) => answer(move reply, buses.mmio, addr, len.to_u64()), .None => () }
+            return .None
+        }
+        _ => ()
+    }
+    // An output exit owes nothing. Should a reply come with any other
+    // event, it is still answered, because the vCPU cannot go on without it.
+    match owed { .Some(reply) => answer(move reply, buses.mmio, 0, 0), .None => () }
+    match event {
+        .Halt => .Some(.Halted)
+        .Shutdown => .Some(.Shutdown)
+        .FailEntry { reason, cpu } => .Some(.FailEntry { reason, cpu })
+        .InternalError { suberror } => .Some(.InternalError { suberror })
+        .Unknown { reason } => .Some(.Unknown { reason })
+        _ => .None
+    }
+}
+
+/// Runs a vCPU on this thread until the guest halts or shuts down, the
+/// handle asks for a stop, or KVM reports something the loop cannot go on
+/// from.
+priv fn drive(mut v: kvm.Vcpu, buses: Buses, stop: StopHandle) -> Outcome needs { kvm.Host, vmm_sys.Os, vm_device.Devices } fails { std.os.Errno, kvm.BadExit } {
+    // Lets the stop signal in while the guest runs, and only then.
+    v.accept(stop.signal)?
+    enter(stop)
+    let outcome = try { run_loop(mut v, buses, stop)? } catch {
+        std.os.Errno { code } => { let _ = leave(stop); fail std.os.Errno { code } }
+        kvm.BadExit { why } => { let _ = leave(stop); fail kvm.BadExit { why } }
+    }
+    let _ = leave(stop)
+    outcome
+}
+
+priv fn run_loop(mut v: kvm.Vcpu, buses: Buses, stop: StopHandle) -> Outcome needs { kvm.Host, vmm_sys.Os, vm_device.Devices } fails { std.os.Errno, kvm.BadExit } {
+    loop {
+        // Checked before every entry, so a stop asked while this thread was
+        // outside KVM_RUN is seen without the signal.
+        if stop.requested() { return .Stopped }
+        let (event, owed) = v.run()?.split()
+        match dispatch(event, move owed, buses) {
+            .Some(outcome) => return outcome
+            .None => ()
+        }
+    }
+}

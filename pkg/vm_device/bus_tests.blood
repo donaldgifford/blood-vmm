@@ -1,0 +1,174 @@
+namespace vm_device
+
+/// What the test devices saw.
+priv service Seen {
+    fn log() -> str;
+}
+
+priv fn note(mut log: str, what: str) { log = if log.len() == 0 { what.clone() } else { "$log $what" } }
+
+priv fn calls_new() -> std.sync.Shared<std.sync.Mutex<str>> { std.sync.Shared.new_mutex<str>("") }
+
+priv fn calls_end(move c: std.sync.Shared<std.sync.Mutex<str>>) { std.sync.Shared.release_mutex<str>(move c) }
+
+/// Devices that record each call. A read returns the device number in every byte.
+priv layer Devices.Recording: Devices, Seen {
+    let calls: std.sync.Shared<std.sync.Mutex<str>> = calls_new()
+    defer calls_end(move calls)
+    fn read(device: u32, offset: u64, mut data: [u8]) {
+        for i in 0..data.len() { data[i] = device.to_u8() }
+        let what = "r$device@$offset/${data.len()}"
+        std.sync.Shared.with_mutex<str, ()>(calls, { mut l: str => note(mut l, what) })
+    }
+    fn write(device: u32, offset: u64, data: [u8]) {
+        let what = "w$device@$offset/${data.len()}=${data[0]}"
+        std.sync.Shared.with_mutex<str, ()>(calls, { mut l: str => note(mut l, what) })
+    }
+    fn log() -> str { std.sync.Shared.with_mutex<str, str>(calls, { mut l: str => l.clone() }) }
+}
+
+priv fn refused(mut b: Bus, base: u64, len: u64, device: u32) -> Option<Why> {
+    try { b.register(base, len, device)?; .None } catch { BadRange { why } => .Some(why) }
+}
+
+/// The hit as `device * 0x1000000 + offset`, or `MAX` when unclaimed.
+priv fn found(b: Bus, addr: u64, len: u64) -> u64 {
+    try { let h = b.find(addr, len)?; h.device.to_u64() * 0x1000000 + h.offset } catch { Unclaimed { .. } => MAX }
+}
+
+/// A serial port at 0x3F8..0x400 as device 1 and a debug port at 0xE9 as device 2.
+priv fn ports() -> Bus fails { BadRange } {
+    let b = Bus.new()
+    b.register(0x3F8, 8, 1)?
+    b.register(0xE9, 1, 2)?
+    b
+}
+
+/// 0 when the access reached a device, 1 for a bad width, 2 when unclaimed.
+priv fn write_code(b: Bus, addr: u64, data: Vec<u8>) -> u64 needs { Devices } {
+    try { b.write(addr, data)?; 0 } catch {
+        BadWidth { .. } => 1
+        Unclaimed { .. } => 2
+    }
+}
+
+priv fn read_code(b: Bus, addr: u64, n: u64) -> (u64, Vec<u8>) needs { Devices } {
+    let data: Vec<u8> = []
+    for _ in 0..n { data.push(0xEE) }
+    let code = try { b.read(addr, mut data[0..n])?; 0u64 } catch {
+        BadWidth { .. } => 1
+        Unclaimed { .. } => 2
+    }
+    (code, data)
+}
+
+test "an empty or wrapping range is refused" {
+    let b = Bus.new()
+    assert refused(mut b, 0x100, 0, 1) == .Some(.Empty)
+    assert refused(mut b, MAX, 2, 1) == .Some(.Wraps)
+    assert refused(mut b, 0xFFFFFFFFFFFFF000, 0x1001, 1) == .Some(.Wraps)
+    assert b.count() == 0
+    // The last address of all is a valid one-byte range, and so is a range that ends on it.
+    assert refused(mut b, MAX, 1, 1) == .None
+    assert refused(mut b, 0xFFFFFFFFFFFFF000, 0xFFF, 2) == .None
+    assert b.count() == 2
+    assert found(b, MAX, 1) == 0x1000000
+    assert found(b, 0xFFFFFFFFFFFFFFFE, 1) == 0x2000FFE
+}
+
+test "an overlapping range is refused and adjacent ones are not" {
+    let b = Bus.new()
+    assert refused(mut b, 0x100, 0x10, 1) == .None
+    // The same range, inside it, across each end, and around it.
+    assert refused(mut b, 0x100, 0x10, 2) == .Some(.Overlaps)
+    assert refused(mut b, 0x108, 1, 2) == .Some(.Overlaps)
+    assert refused(mut b, 0xF8, 0x10, 2) == .Some(.Overlaps)
+    assert refused(mut b, 0x10F, 0x10, 2) == .Some(.Overlaps)
+    assert refused(mut b, 0xF0, 0x40, 2) == .Some(.Overlaps)
+    assert refused(mut b, 0, MAX, 2) == .Some(.Overlaps)
+    // Touching each end.
+    assert refused(mut b, 0xF0, 0x10, 2) == .None
+    assert refused(mut b, 0x110, 0x10, 3) == .None
+    assert b.count() == 3
+    assert found(b, 0xFF, 1) == 0x200000F
+    assert found(b, 0x100, 1) == 0x1000000
+    assert found(b, 0x10F, 1) == 0x100000F
+    assert found(b, 0x110, 1) == 0x3000000
+}
+
+test "an access is claimed only when all of it lies in one range" {
+    let b = ports()?
+    assert found(b, 0x3F8, 1) == 0x1000000
+    assert found(b, 0x3FF, 1) == 0x1000007
+    assert found(b, 0x3FC, 4) == 0x1000004
+    assert found(b, 0x3F8, 8) == 0x1000000
+    assert found(b, 0xE9, 1) == 0x2000000
+    // Before, after, across each end, and longer than the range.
+    assert found(b, 0x3F7, 1) == MAX
+    assert found(b, 0x400, 1) == MAX
+    assert found(b, 0x3F7, 2) == MAX
+    assert found(b, 0x3FF, 2) == MAX
+    assert found(b, 0x3F8, 9) == MAX
+    assert found(b, 0xE9, 2) == MAX
+    assert found(b, 0, 1) == MAX
+    assert found(b, MAX, 1) == MAX
+    assert found(b, 0x3F8, MAX) == MAX
+}
+
+test "a device may hold several ranges" {
+    let b = Bus.new()
+    b.register(0x10, 4, 7)?
+    b.register(0x80, 4, 7)?
+    assert found(b, 0x12, 1) == 0x7000002
+    assert found(b, 0x83, 1) == 0x7000003
+    // Its two ranges are not one range.
+    assert found(b, 0x13, 2) == MAX
+}
+
+test "an access reaches its device with the offset inside the range" {
+    provide { Devices.Recording } {
+        let b = ports()?
+        assert write_code(b, 0x3F8, [0x41]) == 0
+        assert write_code(b, 0x3FC, [1, 2, 3, 4]) == 0
+        assert write_code(b, 0xE9, [0x42]) == 0
+        let (code, data) = read_code(b, 0x3FE, 2)
+        assert code == 0
+        assert data == [1, 1]
+        let (wide, eight) = read_code(b, 0x3F8, 8)
+        assert wide == 0 && eight == [1, 1, 1, 1, 1, 1, 1, 1]
+        assert Seen.log() == "w1@0/1=65 w1@4/4=1 w2@0/1=66 r1@6/2 r1@0/8"
+    }
+}
+
+test "an unsupported width or an unclaimed access reaches no device" {
+    provide { Devices.Recording } {
+        let b = ports()?
+        // Widths 0, 3, 5, 6, 7 and 9 are refused, even inside a range.
+        for n in [0u64, 3, 5, 6, 7, 9] {
+            let data: Vec<u8> = []
+            for _ in 0..n { data.push(1) }
+            assert write_code(b, 0x3F8, data) == 1
+            let (code, back) = read_code(b, 0x3F8, n)
+            assert code == 1
+            // A refused read leaves the buffer alone.
+            for i in 0..n { assert back[i] == 0xEE }
+        }
+        assert write_code(b, 0x400, [1]) == 2
+        assert write_code(b, 0x3FF, [1, 2]) == 2
+        assert write_code(b, 0xE9, [1, 2]) == 2
+        let (code, back) = read_code(b, 0x2000, 4)
+        assert code == 2
+        assert back == [0xEE, 0xEE, 0xEE, 0xEE]
+        assert Seen.log() == ""
+    }
+}
+
+test "an empty bus claims nothing" {
+    provide { Devices.Recording } {
+        let b = Bus.new()
+        assert b.count() == 0
+        assert found(b, 0, 1) == MAX
+        assert write_code(b, 0, [1]) == 2
+        assert Seen.log() == ""
+    }
+}

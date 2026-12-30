@@ -1,0 +1,152 @@
+namespace machine
+
+// The machine, shaped as ADR-0001 decides. A layer holds the KVM device,
+// the guest RAM, and the VM with its slots, and releases them in order:
+// slots, VM, RAM, device.
+//
+// A vCPU is a local of the function `Machine.run` calls. It cannot be layer
+// state, because running takes a `mut` borrow. It cannot be handed to the
+// caller, because it borrows the VM and a layer operation cannot return a
+// borrow of layer state. So it is created, run and closed inside one call,
+// and never outlives the VM.
+
+/// One range of guest RAM. Both ends must be page-aligned.
+@derive(Copy, Eq, Show)
+pub struct Ram { pub gpa: u64, pub len: u64 }
+
+/// Counts teardown steps the host refused. The layer cannot return them, so
+/// the caller passes one in and reads it after the `provide` ends.
+pub struct Teardown { priv failed: std.sync.Atomic<u64> }
+
+pub fn Teardown.new() -> Teardown { Teardown { failed: std.sync.Atomic.new(0u64) } }
+
+/// How many teardown steps failed. Zero after a clean teardown.
+pub fn Teardown.failed(t: Teardown) -> u64 { t.failed.load(.SeqCst) }
+
+priv fn report(t: Teardown, code: i32) {
+    if code != 0 { let _ = t.failed.fetch_add(1, .SeqCst) }
+}
+
+/// What code under the `provide` can ask of the machine.
+pub service Machine {
+    /// Copies `data` into guest RAM at `gpa`.
+    fn load(gpa: u64, data: [u8]) fails { vm_memory.OutOfRange };
+    /// Copies guest RAM at `gpa` into `out`.
+    fn read(gpa: u64, mut out: [u8]) fails { vm_memory.OutOfRange };
+    /// Total bytes of guest RAM.
+    fn ram_len() -> u64;
+    /// The length of a vCPU's run page on this host.
+    fn run_len() -> u64 fails { std.os.Errno };
+    /// Creates vCPU `id`, starts it as `start` says and runs it on this
+    /// thread until the guest halts or shuts down, `stop` asks for a stop,
+    /// or KVM reports something the loop cannot go on from. Port exits go
+    /// to `buses.ports` and memory exits to `buses.mmio`. The vCPU is
+    /// closed before this returns.
+    ///
+    /// The handle's signal must already be blocked in this thread, which
+    /// `kvm.StopSignal.block` did if it ran before the thread started.
+    ///
+    /// KVM keeps a vCPU until its VM is gone, so each `id` runs once per
+    /// machine. A second call with the same `id` fails with `EEXIST`.
+    fn run(id: u32, start: x86_64.Start, buses: Buses, stop: StopHandle) -> Outcome fails { std.os.Errno, kvm.BadExit };
+}
+
+/// A VM and the slots installed in it. The slots borrow RAM this struct
+/// does not hold, so the RAM has to outlive it.
+priv linear struct Board { vm: kvm.Vm, pins: Vec<kvm.Pin> }
+
+priv fn discard(move p: kvm.Pin, proof: kvm.Closed) {
+    match p.discard(proof) { .Ok(_) => (), .Err(again) => discard(move again, proof) }
+}
+
+/// Removes every slot, then closes the VM. A slot whose removal failed is
+/// ended only after the VM is closed, when the kernel no longer refers to
+/// its RAM.
+priv fn board_end(move b: Board, t: Teardown) needs { kvm.Host, vmm_sys.Os } {
+    let Board { vm, pins } = move b
+    let left: Vec<kvm.Pin> = []
+    for p in move pins {
+        match p.remove(vm) {
+            .Ok(_) => ()
+            .Err(back) => { report(t, vmm_sys.EIO); left.push(move back) }
+        }
+    }
+    let proof = vm.close()
+    report(t, proof.code)
+    for p in move left { discard(move p, proof) }
+}
+
+/// Installs one slot per region, numbered in the order the regions were added.
+priv fn pin_all(mut b: Board, mem: vm_memory.Memory) from { mem } needs { kvm.Host } fails { std.os.Errno } {
+    for i in 0..mem.count() {
+        let reg = try { mem.at(i)? } catch { vm_memory.NoRegion { .. } => fail std.os.Errno { code: vmm_sys.EINVAL } }
+        let pin = b.vm.pin(i.to_u32(), reg.gpa(), reg.mapping())?
+        b.pins.push(move pin)
+    }
+}
+
+priv fn board_new(k: kvm.Kvm, mem: vm_memory.Memory, t: Teardown) -> Board from { mem } needs { kvm.Host, vmm_sys.Os } fails { std.os.Errno } {
+    let vm = k.create_vm()?
+    let pins: Vec<kvm.Pin> = []
+    let b = Board { vm: move vm, pins: move pins }
+    try {
+        b.vm.set_tss_addr(x86_64.TSS_ADDR)?
+        pin_all(mut b, mem)?
+    } catch {
+        std.os.Errno { code } => { board_end(move b, t); fail std.os.Errno { code } }
+    }
+    b
+}
+
+priv fn started(mut v: kvm.Vcpu, start: x86_64.Start, buses: Buses, stop: StopHandle) -> Outcome needs { kvm.Host, vmm_sys.Os, vm_device.Devices } fails { std.os.Errno, kvm.BadExit } {
+    x86_64.apply(start, v)?
+    drive(mut v, buses, stop)?
+}
+
+/// One vCPU from creation to close. A failure to close is reported only
+/// when nothing failed before it.
+priv fn run_vcpu(b: Board, k: kvm.Kvm, id: u32, start: x86_64.Start, buses: Buses, stop: StopHandle) -> Outcome needs { kvm.Host, vmm_sys.Os, vm_device.Devices } fails { std.os.Errno, kvm.BadExit } {
+    let v = b.vm.create_vcpu(k, id)?
+    let outcome = try { started(mut v, start, buses, stop)? } catch {
+        std.os.Errno { code } => { let _ = v.close(); fail std.os.Errno { code } }
+        kvm.BadExit { why } => { let _ = v.close(); fail kvm.BadExit { why } }
+    }
+    let closed = v.close()
+    if closed != 0 { fail std.os.Errno { code: closed } }
+    outcome
+}
+
+priv fn mem_new(ram: Vec<Ram>, t: Teardown) -> vm_memory.Memory needs { vmm_sys.Os } fails { std.os.Errno, vm_memory.BadRegion } {
+    let mem = vm_memory.Memory.new()
+    for r in ram {
+        try { mem.add(r.gpa, r.len)? } catch {
+            std.os.Errno { code } => { report(t, mem.free()); fail std.os.Errno { code } }
+            vm_memory.BadRegion { why } => { report(t, mem.free()); fail vm_memory.BadRegion { why } }
+        }
+    }
+    mem
+}
+
+priv fn mem_end(move mem: vm_memory.Memory, t: Teardown) needs { vmm_sys.Os } { report(t, mem.free()) }
+
+priv fn kvm_end(move k: kvm.Kvm, t: Teardown) needs { vmm_sys.Os } { report(t, k.close()) }
+
+/// A machine with the given RAM. Teardown steps the host refuses are
+/// counted in `t`. The rest still run. The devices its buses reach are
+/// whatever `vm_device.Devices` layer is provided around it.
+pub layer Machine.Up(ram: Vec<Ram>, t: Teardown): Machine needs { kvm.Host, vmm_sys.Os, vm_device.Devices } fails { std.os.Errno, kvm.WrongApi, vm_memory.BadRegion } {
+    let k: kvm.Kvm = kvm.Kvm.open()?
+    defer kvm_end(move k, t)
+    let mem: vm_memory.Memory = mem_new(ram, t)?
+    defer mem_end(move mem, t)
+    let board: Board = board_new(k, mem, t)?
+    defer board_end(move board, t)
+
+    fn load(gpa: u64, data: [u8]) fails { vm_memory.OutOfRange } { mem.write(gpa, data)? }
+    fn read(gpa: u64, mut out: [u8]) fails { vm_memory.OutOfRange } { mem.read(gpa, mut out)? }
+    fn ram_len() -> u64 { mem.len() }
+    fn run_len() -> u64 fails { std.os.Errno } { k.run_len()? }
+    fn run(id: u32, start: x86_64.Start, buses: Buses, stop: StopHandle) -> Outcome fails { std.os.Errno, kvm.BadExit } {
+        run_vcpu(board, k, id, start, buses, stop)?
+    }
+}

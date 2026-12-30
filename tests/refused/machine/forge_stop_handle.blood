@@ -1,0 +1,7 @@
+namespace consumer
+
+// A handle built by hand could name any thread as the worker.
+pub fn forge_stop_handle(sig: kvm.StopSignal) -> i32 needs { kvm.Host } {
+    let stop = machine.StopHandle { flag: std.sync.Atomic.new(0u8), tid: std.sync.Atomic.new(1i32), signal: sig }
+    stop.request()
+}

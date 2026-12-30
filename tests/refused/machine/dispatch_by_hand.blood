@@ -1,0 +1,7 @@
+namespace consumer
+
+// The dispatcher is not exported: an exit is routed only by `machine.run`,
+// which answers the reply the exit owes.
+pub fn dispatch_by_hand(b: machine.Buses) -> bool needs { vm_device.Devices, vmm_sys.Os } {
+    machine.dispatch(.Halt, .None, b) == .Some(.Halted)
+}

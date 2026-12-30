@@ -1,4 +1,4 @@
 Workspace {
-    members: ["pkg/vmm_sys", "pkg/kvm_bindings", "pkg/kvm", "pkg/vm_memory", "tests/conformance/kvm_abi"]
+    members: ["pkg/vmm_sys", "pkg/kvm_bindings", "pkg/kvm", "pkg/vm_memory", "pkg/vm_device", "pkg/machine", "examples/hello_guest", "tests/conformance/kvm_abi"]
     toolchain: "0.0.26"
 }

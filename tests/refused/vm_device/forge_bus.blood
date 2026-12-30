@@ -1,0 +1,7 @@
+namespace consumer
+
+// A bus built by hand could hold overlapping ranges.
+pub fn forge_bus() -> u64 {
+    let b = vm_device.Bus { ranges: [] }
+    b.count()
+}

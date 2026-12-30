@@ -14,6 +14,7 @@ pub const EBADF: i32 = 9
 pub const EAGAIN: i32 = 11
 pub const ENOMEM: i32 = 12
 pub const EFAULT: i32 = 14
+pub const EEXIST: i32 = 17
 pub const EINVAL: i32 = 22
 
 priv const PROT_READ: i32 = 1

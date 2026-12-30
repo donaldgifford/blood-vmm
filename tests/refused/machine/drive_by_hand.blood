@@ -1,0 +1,7 @@
+namespace consumer
+
+// The run loop is not exported. A vCPU is run only by `Machine.run`, which
+// closes it before the machine can be torn down.
+pub fn drive_by_hand(mut v: kvm.Vcpu, b: machine.Buses, stop: machine.StopHandle) -> bool needs { kvm.Host, vmm_sys.Os, vm_device.Devices } fails { std.os.Errno, kvm.BadExit } {
+    machine.drive(mut v, b, stop)? == .Halted
+}

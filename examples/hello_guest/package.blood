@@ -1,0 +1,13 @@
+Package {
+    name: "hello_guest"
+    version: "0.1.0"
+    entry: "hello_guest.main"
+    deps: [
+        Dep { name: "vmm_sys", allow_ffi: true },
+        Dep { name: "kvm_bindings" },
+        Dep { name: "kvm", allow_ffi: true },
+        Dep { name: "vm_memory", allow_ffi: true },
+        Dep { name: "vm_device" },
+        Dep { name: "machine", allow_ffi: true },
+    ]
+}
