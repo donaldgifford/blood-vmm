@@ -115,8 +115,8 @@ Five capabilities are settled and none needed a wrapper. Both caveats recorded o
 | --- | --- | --- | --- | --- | --- |
 | `vmm_sys` | vmm-sys-util | C02, C04, C05 | P01, P03, P04 | Pure | Built in `pkg/vmm_sys`. [PKG-01](../evidence/pkg-01.md) |
 | `kvm_bindings` | kvm-bindings | C03 | P02 | Pure | Built in `pkg/kvm_bindings` as a hand-written subset. [PKG-01](../evidence/pkg-01.md) |
-| `kvm` | kvm-ioctls | C02, C03, C05, C06 | P05, P06, P07 | Pure | [P07](../evidence/p07.md) ran a guest through libc with plain descriptors. The package itself is not built |
-| `vm_memory` | vm-memory | C04, C05. C09 for concurrent access | P03, P04, P09 | Unknown | |
+| `kvm` | kvm-ioctls | C02, C03, C05, C06 | P05, P06, P07 | Pure | Built in `pkg/kvm`. [PKG-02](../evidence/pkg-02.md) |
+| `vm_memory` | vm-memory | C04, C05. C09 for concurrent access | P03, P04, P09 | Unknown | Built in `pkg/vm_memory` with synchronous access only, which needs C04 and C05. [PKG-02](../evidence/pkg-02.md). The status waits on C09 |
 | `vm_device` | vm-device | None | Its own tests | Unknown | |
 | `machine` | none | C05, C07, C08 | P08, P11 | Pure | [P11](../evidence/p11.md) ran it as a layer over real owners, with 500 stopped lifecycles in one process |
 | `vm_allocator` | vm-allocator | None | Its own tests | Unknown | |
@@ -154,9 +154,9 @@ Eight of ten capabilities are Pure and none has needed a wrapper. This document 
 <!--docz:recommendation:start-->
 ## Recommendation
 
-1. Start the packages. P00 to P08 and P11 have passed, which is the gate IMPL-0001 sets for the single-vCPU library. P11's four packages are the starting shape for `vmm_sys`, `kvm`, `vm_memory` and `machine`.
+1. Build `machine` next. `vmm_sys`, `kvm_bindings`, `kvm` and `vm_memory` are built and tested. The machine holds the device, the RAM, the VM and its pins in a layer, and the function that runs a vCPU holds that vCPU, as [PKG-02](../evidence/pkg-02.md) found.
 2. Run P09 and P10 when device work is near. They answer C09 and C10, which only the virtio and event packages need.
-3. Build `kvm`, `vm_memory` and `machine` to [ADR-0001](../adr/0001-tie-guest-ram-to-kvm-slots-with-borrowed-pins-inside-a-machine.md), accepted 2026-12-29. Guest RAM stays in `vm_memory`, a `kvm` pin borrows it, and the machine is a layer. The first real package work must exercise the chain from a region through a `vmm_sys` mapping to a pin, which P04b did with one stand-in type.
+3. Build `machine` to [ADR-0001](../adr/0001-tie-guest-ram-to-kvm-slots-with-borrowed-pins-inside-a-machine.md). Guest RAM stays in `vm_memory`, a `kvm` pin borrows it, and the machine is a layer. The chain from a region through a `vmm_sys` mapping to a pin is now checked at compile time by the cases in `tests/refused/vm_memory`.
 4. Start `vm_device`, `vm_allocator` and `vm_superio` whenever convenient. They are independent of every open capability.
 5. Treat C09 as the first likely wrapper ADR. If P09 finds no public API with the required ordering, the choice is a wrapper or an upstream change.
 6. Group the design and implementation work by status once rows settle. Pure packages can share one plan. A package with a wrapper gets its ADR first.
