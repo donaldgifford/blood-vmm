@@ -34,6 +34,6 @@ docz create adr "Your ADR Title"
 | ID | Title | Status | Date | Author | Link |
 | --- | --- | --- | --- | --- | --- |
 | ADR-0001 | Tie guest RAM to KVM slots with borrowed pins inside a machine layer | Accepted | 2026-12-29 | Donald Gifford | [0001-tie-guest-ram-to-kvm-slots-with-borrowed-pins-inside-a-machine.md](0001-tie-guest-ram-to-kvm-slots-with-borrowed-pins-inside-a-machine.md) |
-| ADR-0002 | Stop a running vCPU with a blocked signal and the KVM signal mask | Proposed | 2026-12-30 | Donald Gifford | [0002-stop-a-running-vcpu-with-a-blocked-signal-and-the-kvm-signal.md](0002-stop-a-running-vcpu-with-a-blocked-signal-and-the-kvm-signal.md) |
+| ADR-0002 | Stop a running vCPU with a blocked signal and the KVM signal mask | Accepted | 2026-12-30 | Donald Gifford | [0002-stop-a-running-vcpu-with-a-blocked-signal-and-the-kvm-signal.md](0002-stop-a-running-vcpu-with-a-blocked-signal-and-the-kvm-signal.md) |
 <!-- markdownlint-restore -->
 <!-- END DOCZ AUTO-GENERATED -->

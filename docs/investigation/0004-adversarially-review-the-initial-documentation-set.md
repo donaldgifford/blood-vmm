@@ -280,7 +280,7 @@ A third pass closed what could be closed without a decision from the author.
 | E1 | Corrected in INV-0001 and the PR description. A C probe opened `/dev/kvm` on this host and read API version 12, `KVM_CAP_IMMEDIATE_EXIT` 1, 16 vCPUs and a 12,288-byte run mapping |
 | E2, E3 | INV-0003 records the second header set and the extra rows |
 | E6 | `CHANGELOG.md` regenerated. Adding `docz validate --strict` to CI is still open |
-| G4 | Confirmed against the KVM API and written into DESIGN-0001 as two documented paths for P08 to try |
+| G4 | Closed. P08 proved the blocked-signal path in Blood, and [ADR-0002](../adr/0002-stop-a-running-vcpu-with-a-blocked-signal-and-the-kvm-signal.md) makes it the stop path |
 | P2 | The INV-0002 wording is fixed |
 | P3 | INV-0002 now answers its question. INV-0002 and INV-0003 are Concluded |
 | E7 | Accepted. The skew is inherent until the compiler is pinned in P00 |

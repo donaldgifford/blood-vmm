@@ -1,7 +1,7 @@
 ---
 id: ADR-0002
 title: "Stop a running vCPU with a blocked signal and the KVM signal mask"
-status: Proposed
+status: Accepted
 author: Donald Gifford
 created: 2026-12-30
 ---
@@ -31,7 +31,7 @@ created: 2026-12-30
 
 A vCPU worker is stopped by a signal that no handler ever receives. The signal stays blocked in every thread, and `KVM_SET_SIGNAL_MASK` unblocks it only inside `KVM_RUN`. The call returns `EINTR`, the worker checks a stop flag, and then takes the pending signal.
 
-This is proposed, not accepted. It answers the open question in DESIGN-0001 about which stop path is primary.
+It answers the question DESIGN-0001 had left open about which stop path is primary.
 
 <!--docz:summary:end-->
 
