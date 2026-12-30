@@ -67,6 +67,10 @@ Borrowing across packages, all from `spikes/p04b`:
 - A layer parameter with interior mutability, such as a struct holding an `Atomic`, must be a parameter of the enclosing function, not a local (`layer_captures_borrow`).
 - A layer's `let` and `defer` each take one direct call with no nested arguments. Wrap anything else in a helper (`unsupported construct: layer_step`). A layer's state name must differ from every operation name.
 - A private function of another package is reported as `unbound_name`, not as a privacy violation.
+- A value that holds a borrow is not `Portable`, so it cannot go in a `Mutex` or a `Shared<Mutex>` (`trait_impl`). A mutex in a layer cannot supply a `mut` borrow of a vCPU.
+- A layer operation can take a closure, and the closure can take a `mut` borrow of a local the operation made. A closure type cannot name a failure and a service operation cannot be generic (`not_built_yet`), so such a closure returns a `Result`.
+- A `Channel` and a struct of `Atomic` fields can each be shared by view with a forked worker.
+- To keep something alive across requests from another thread, own it as a local of one long call and steer that call through a shared control value. Put what is wanted and a request count in one atomic word, and acknowledge by count. `spikes/p12/` has the working shape.
 - A value that borrows another cannot be moved into the same call as the value it borrows (`live_view`). End the borrower in one call, then release the lender.
 - A `priv` layer is private to its file, not its package. Put a test-only layer in the test file that provides it.
 - `Vec.insert` can fail, which would lose a linear element. Use `push`.

@@ -15,6 +15,7 @@ One record per Phase 0 experiment. The fields are defined in [IMPL-0001](../impl
 | P07 | PASS | [p07.md](p07.md) |
 | P08 | PASS | [p08.md](p08.md) |
 | P11 | PASS | [p11.md](p11.md) |
+| P12 | PASS | [p12.md](p12.md) |
 | PKG-01 | PASS | [pkg-01.md](pkg-01.md) |
 | PKG-02 | PASS | [pkg-02.md](pkg-02.md) |
 | PKG-03 | PASS | [pkg-03.md](pkg-03.md) |
