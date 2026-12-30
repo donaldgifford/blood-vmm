@@ -20,10 +20,12 @@ this project adheres to [Semantic Versioning](https://semver.org/).
 - *(pkg)* Add vmm_sys and kvm_bindings with a package gate
 - *(pkg)* Add kvm and vm_memory
 - *(pkg)* Add vm_device, machine and the guest example
+- *(spikes)* Add P12 for a vCPU that lasts across pause
 
 ### Bug Fixes
 
 - *(kvm)* Make a vCPU borrow its VM
+- *(spikes)* Explain mapping growth in P12 under load
 
 ### Documentation
 
@@ -47,6 +49,7 @@ this project adheres to [Semantic Versioning](https://semver.org/).
 - Record PKG-01 for vmm_sys and kvm_bindings
 - Record PKG-02 for kvm and vm_memory
 - Record PKG-03 and close Phase 1
+- Record P12 and propose ADR-0003
 
 ### Miscellaneous Tasks
 
