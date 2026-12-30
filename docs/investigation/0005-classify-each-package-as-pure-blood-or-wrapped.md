@@ -83,7 +83,7 @@ How to use it:
 | --- | --- |
 | Blood | 0.0.26 (9278c48e, store vintage 33f2e756). First run on 0.0.21 (ecd70744) |
 | Host | Linux 6.18.59 x86_64 |
-| Tracker state as of | 2026-12-29, P00 to P08 and P04b on 0.0.26 |
+| Tracker state as of | 2026-12-30, P00 to P08, P04b and P11 on 0.0.26 |
 
 Statuses apply to this compiler. A new compiler means a new pass over the table.
 
@@ -100,7 +100,7 @@ Statuses apply to this compiler. A new compiler means a new pass over the table.
 | C02 | FFI call shapes for `ioctl`: no argument, scalar, const pointer, writable pointer, with errno | P01 | [P01](../evidence/p01.md) passed all four shapes and errno in both profiles. [P05](../evidence/p05.md) used them on `/dev/kvm` and matched C | Pure | |
 | C03 | C-compatible layouts: nested structures, unions, explicit padding | P02 | [P02](../evidence/p02.md) passed. Six KVM structures match the kernel headers in size, alignment and field position, with 26 constants. Unions are `@repr(C, union)` structs, and a structure member is reached under `std.Unsafe` | Pure | |
 | C04 | Owned OS mappings with stable addresses and raw access to mapped bytes | P03 | [P03](../evidence/p03.md) passed. A linear owner over `mmap` keeps its address through moves, and 1,000 cycles leave nothing mapped | Pure | |
-| C05 | Owned resources the compiler will not copy or release twice | P04, P11 | [P04](../evidence/p04.md) passed on a fake host. Ten misuse cases from a second package fail to compile. Eleven since 0.0.22, which also refuses reading a private field from outside. [P04b](../evidence/p04b.md) showed borrowing ties RAM to a slot across packages, with nineteen more refused cases. P11 repeats it on real KVM | Pure | |
+| C05 | Owned resources the compiler will not copy or release twice | P04, P11 | [P04](../evidence/p04.md) passed on a fake host. Ten misuse cases from a second package fail to compile. Eleven since 0.0.22, which also refuses reading a private field from outside. [P04b](../evidence/p04b.md) showed borrowing ties RAM to a slot across packages, with nineteen more refused cases. [P11](../evidence/p11.md) repeated it on real KVM with owners in four packages: 1,000 lifecycles in one process with no growth, and a release in order after every injected failure | Pure | |
 | C06 | Bounded parsing of kernel-written memory that survives optimization | P06, P07 | [P06](../evidence/p06.md) decodes exit records through a bounded page service, with six controls that fail when a check is removed. [P07](../evidence/p07.md) ran that parser over a real run page: two exits read from the same addresses decoded differently in the release profile, 100 runs out of 100. Input and MMIO exits are covered by fixtures only | Pure | |
 | C07 | A native thread with stable identity that can block in a syscall | P08 | [P08](../evidence/p08.md): a forked worker kept one thread ID from start to close while blocked in `KVM_RUN`, in 2,004 trials, and the controller kept running. The worker borrows a pool thread. A dedicated or pinned thread is untested | Pure | |
 | C08 | Signal delivery to a chosen thread, with a handler or a signal mask | P08 | [P08](../evidence/p08.md): `tgkill` to the worker with the signal unblocked only inside `KVM_RUN` stopped a busy guest 1,002 times out of 1,002 in each profile. No handler runs. The handler path is untried | Pure | |
@@ -118,7 +118,7 @@ Five capabilities are settled and none needed a wrapper. Both caveats recorded o
 | `kvm` | kvm-ioctls | C02, C03, C05, C06 | P05, P06, P07 | Pure | [P07](../evidence/p07.md) ran a guest through libc with plain descriptors. The package itself is not built |
 | `vm_memory` | vm-memory | C04, C05. C09 for concurrent access | P03, P04, P09 | Unknown | |
 | `vm_device` | vm-device | None | Its own tests | Unknown | |
-| `machine` | none | C05, C07, C08 | P08, P11 | Pure | P11 still has to repeat the lifecycle with stops in one process |
+| `machine` | none | C05, C07, C08 | P08, P11 | Pure | [P11](../evidence/p11.md) ran it as a layer over real owners, with 500 stopped lifecycles in one process |
 | `vm_allocator` | vm-allocator | None | Its own tests | Unknown | |
 | `vm_superio` | vm-superio | None | Its own tests | Unknown | |
 | `linux_loader` | linux-loader | None beyond `vm_memory` | Its own tests | Unknown | |
@@ -154,11 +154,12 @@ Eight of ten capabilities are Pure and none has needed a wrapper. This document 
 <!--docz:recommendation:start-->
 ## Recommendation
 
-1. Run P11 next. Every capability the single-vCPU library needs is now Pure, and P11 is the last gate before the packages: repeated lifecycles and injected failures in one process, with owners in place of plain descriptors.
-2. Build `kvm`, `vm_memory` and `machine` to [ADR-0001](../adr/0001-tie-guest-ram-to-kvm-slots-with-borrowed-pins-inside-a-machine.md), accepted 2026-12-29. Guest RAM stays in `vm_memory`, a `kvm` pin borrows it, and the machine is a layer. The first real package work must exercise the chain from a region through a `vmm_sys` mapping to a pin, which P04b did with one stand-in type.
-3. Start `vm_device`, `vm_allocator` and `vm_superio` whenever convenient. They are independent of every open capability.
-4. Treat C09 as the first likely wrapper ADR. If P09 finds no public API with the required ordering, the choice is a wrapper or an upstream change.
-5. Group the design and implementation work by status once rows settle. Pure packages can share one plan. A package with a wrapper gets its ADR first.
+1. Start the packages. P00 to P08 and P11 have passed, which is the gate IMPL-0001 sets for the single-vCPU library. P11's four packages are the starting shape for `vmm_sys`, `kvm`, `vm_memory` and `machine`.
+2. Run P09 and P10 when device work is near. They answer C09 and C10, which only the virtio and event packages need.
+3. Build `kvm`, `vm_memory` and `machine` to [ADR-0001](../adr/0001-tie-guest-ram-to-kvm-slots-with-borrowed-pins-inside-a-machine.md), accepted 2026-12-29. Guest RAM stays in `vm_memory`, a `kvm` pin borrows it, and the machine is a layer. The first real package work must exercise the chain from a region through a `vmm_sys` mapping to a pin, which P04b did with one stand-in type.
+4. Start `vm_device`, `vm_allocator` and `vm_superio` whenever convenient. They are independent of every open capability.
+5. Treat C09 as the first likely wrapper ADR. If P09 finds no public API with the required ordering, the choice is a wrapper or an upstream change.
+6. Group the design and implementation work by status once rows settle. Pure packages can share one plan. A package with a wrapper gets its ADR first.
 
 <!--docz:recommendation:end-->
 

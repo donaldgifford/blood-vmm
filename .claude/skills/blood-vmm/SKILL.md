@@ -47,6 +47,7 @@ Borrowing across packages, all from `spikes/p04b`:
 | Hold a value and something that borrows it | A layer with `let` steps in order and a `defer` for each. A struct cannot |
 | Lend an owned value to another package | Return `view T` and let the other package wrap it in its own struct |
 | Change a set of borrowers at run time inside a layer | One linear reservation that borrows the whole source and keeps plain numbers in a `Shared<Mutex<T>>`. A value with a `view` cannot go in a mutex |
+| End borrowers that need a proof from their owner's close | One linear struct holding the owner and a `Vec` of borrowers, ended by one function. Separate `defer`s cannot pass the proof | 
 | Lend to a worker thread | A plain struct inside the linear owner. A `fork` cannot borrow a `linear` value |
 | Stop a plain struct being copied out of its owner | An unused `priv seal: std.sync.Atomic<u8>` field. It blocks `.clone()` and `.to_owned()` and stays shareable |
 
@@ -57,6 +58,8 @@ Borrowing across packages, all from `spikes/p04b`:
 ## Things that bite
 
 - Another package cannot `match` on an enum that can hold a type with `priv` fields (`privacy_violation`). Export a function that takes it apart, such as `Step.split`.
+- A layer with linear state cannot be provided directly inside a `fork` block (`worker_violation`). Put the `provide` in a function the `fork` calls.
+- A layer for a `shareable service` cannot need `std.Unsafe`. Move bytes with a `memcpy` binding in its `extern service`.
 - A workspace member must be a real directory inside the workspace. `../other` and symlinks are refused. Spikes that share code share a workspace.
 - A linear value must be consumed on every path, including a failed `assert`. Put the scenario in a helper with `defer` and assert on what it returns.
 - `try expr` wraps one failure type. With two, use `try { expr? } catch { A { .. } => .., B { .. } => .. }`.

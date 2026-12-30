@@ -41,7 +41,7 @@ created: 2026-12-24
 
 Run twelve experiments, P00–P11, that show what Blood can do at the Linux and KVM boundary. Each result updates a capability in [INV-0005](../investigation/0005-classify-each-package-as-pure-blood-or-wrapped.md), which decides whether a package is pure Blood or needs a wrapper. The first integration target is a one-vCPU guest that writes a byte and halts.
 
-P00 to P08 and P04b have passed. Records are under [docs/evidence](../evidence/README.md), and each lists where the spike differs from its task below. The other three experiments are open. [INV-0001](../investigation/0001-prepare-blood-vmm-for-phase-0.md) and [INV-0003](../investigation/0003-measure-the-linux-x8664-kvm-abi.md) hold partial local observations.
+P00 to P08, P04b and P11 have passed. Records are under [docs/evidence](../evidence/README.md), and each lists where the spike differs from its task below. P09 and P10 are open. [INV-0001](../investigation/0001-prepare-blood-vmm-for-phase-0.md) and [INV-0003](../investigation/0003-measure-the-linux-x8664-kvm-abi.md) hold partial local observations.
 
 <!--docz:objective:end-->
 
@@ -182,7 +182,7 @@ These rules apply to every experiment:
   - Request stop before entry, around the entry race, during execution and twice in succession. Use a targeted signal and check the immediate-exit capability.
   - Stop after an I/O exit and verify completion before reporting consistent state. A flag written to a running guest alone is insufficient.
   - If thread identity or a safe stop path cannot be established in Blood, block managed execution and record the gap. Keep synchronous tests under an external watchdog.
-- [ ] **P11 • Repeated lifecycle and fault injection**
+- [x] **P11 • Repeated lifecycle and fault injection**
   - Build a table of failure points after open, create VM, allocate, install slot, create vCPU, map, configure, run and dispatch. Inject each independently in the fake host.
   - Repeat real guests in one long-lived process so process exit cannot conceal leaks.
   - Compare warmed-up descriptor and mapping baselines over 1,000 complete cycles. Alternate normal and controlled-stop cases once P08 passes.
