@@ -1,0 +1,6 @@
+namespace consumer
+
+pub fn refused(move r: vm_memory.Region) -> i32 needs { vmm_sys.Os } {
+    let vm_memory.Region { map, .. } = move r
+    map.free()
+}

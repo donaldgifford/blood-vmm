@@ -1,0 +1,75 @@
+namespace vm_memory
+
+/// No region has this index.
+@derive(Copy, Eq, Show)
+pub struct NoRegion { pub index: u64 }
+
+/// The guest's RAM: regions that do not overlap, in the order they were added.
+///
+/// Slots borrow regions through `Memory.at`. While any such loan lives,
+/// the memory cannot gain a region or be freed. That is the fixed region set
+/// ADR-0001 decides.
+pub linear struct Memory { priv regions: Vec<Region> }
+
+pub fn Memory.new() -> Memory {
+    let regions: Vec<Region> = []
+    Memory { regions: move regions }
+}
+
+pub fn Memory.count(m: Memory) -> u64 { m.regions.len() }
+
+/// Total bytes of RAM.
+pub fn Memory.len(m: Memory) -> u64 {
+    let total: u64 = 0
+    for i in 0..m.regions.len() { total = total + m.regions[i].len() }
+    total
+}
+
+/// Adds a region of zeroed RAM. A range that touches an existing region's
+/// bytes is refused before anything is mapped. Regions may be adjacent.
+pub fn Memory.add(mut m: Memory, gpa: u64, len: u64) needs { vmm_sys.Os } fails { std.os.Errno, BadRegion } {
+    check(gpa, len)?
+    for i in 0..m.regions.len() {
+        if gpa < m.regions[i].end() && m.regions[i].gpa() < gpa + len { fail BadRegion { why: .Overlaps } }
+    }
+    let reg = Region.new(gpa, len)?
+    m.regions.push(move reg)
+}
+
+/// Lends region `index`, counted in the order added.
+pub fn Memory.at(m: Memory, index: u64) -> view Region fails { NoRegion } {
+    if index >= m.regions.len() { fail NoRegion { index } }
+    m.regions[index]
+}
+
+/// The index of the region that holds `len` bytes at `gpa` in full. A
+/// range that crosses from one region into the next is in neither.
+priv fn find(m: Memory, gpa: u64, len: u64) -> u64 fails { OutOfRange } {
+    for i in 0..m.regions.len() {
+        if m.regions[i].holds(gpa, len) { return i }
+    }
+    fail OutOfRange { gpa }
+}
+
+/// Copies `data` to guest address `gpa`. The range must lie in one region.
+pub fn Memory.write(m: Memory, gpa: u64, data: [u8]) needs { vmm_sys.Os } fails { OutOfRange } {
+    m.regions[find(m, gpa, data.len())?].write(gpa, data)?
+}
+
+/// Copies `out.len()` bytes from guest address `gpa`. The range must lie in
+/// one region.
+pub fn Memory.read(m: Memory, gpa: u64, mut out: [u8]) needs { vmm_sys.Os } fails { OutOfRange } {
+    m.regions[find(m, gpa, out.len())?].read(gpa, mut out)?
+}
+
+/// Unmaps every region. Returns the first error number, or zero. Every
+/// region is tried even after one fails.
+pub fn Memory.free(move m: Memory) -> i32 needs { vmm_sys.Os } {
+    let Memory { regions } = move m
+    let first: i32 = 0
+    for r in move regions {
+        let code = r.free()
+        if first == 0 { first = code }
+    }
+    first
+}

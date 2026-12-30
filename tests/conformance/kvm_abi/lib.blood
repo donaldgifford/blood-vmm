@@ -39,7 +39,34 @@ priv fn constant(index: u32) -> u64 {
     table[index.to_u64()]
 }
 
+priv const OFFSET_COUNT: u32 = 16
+
+/// The run page offsets, in oracle.c's order.
+priv fn offset(index: u32) -> u64 {
+    let table: [u64; 16] = [
+        kvm_bindings.x86_64.RUN_IMMEDIATE_EXIT,
+        kvm_bindings.x86_64.RUN_EXIT_REASON,
+        kvm_bindings.x86_64.RUN_EXIT,
+        kvm_bindings.x86_64.RUN_EXIT_END,
+        kvm_bindings.x86_64.RUN_IO_DIRECTION,
+        kvm_bindings.x86_64.RUN_IO_SIZE,
+        kvm_bindings.x86_64.RUN_IO_PORT,
+        kvm_bindings.x86_64.RUN_IO_COUNT,
+        kvm_bindings.x86_64.RUN_IO_DATA_OFFSET,
+        kvm_bindings.x86_64.RUN_MMIO_PHYS_ADDR,
+        kvm_bindings.x86_64.RUN_MMIO_DATA,
+        kvm_bindings.x86_64.RUN_MMIO_LEN,
+        kvm_bindings.x86_64.RUN_MMIO_IS_WRITE,
+        kvm_bindings.x86_64.RUN_FAIL_REASON,
+        kvm_bindings.x86_64.RUN_FAIL_CPU,
+        kvm_bindings.x86_64.RUN_INTERNAL_SUBERROR,
+    ]
+    table[index.to_u64()]
+}
+
 priv extern service Oracle {
+    fn offset(index: u32) -> u64 = "abi_offset";
+    fn offset_count() -> u32 = "abi_offset_count";
     fn sizeof(which: u32) -> u64 = "abi_sizeof";
     fn alignof(which: u32) -> u64 = "abi_alignof";
     fn constant(index: u32) -> u64 = "abi_constant";

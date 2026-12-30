@@ -1,0 +1,111 @@
+namespace kvm
+
+// Test support. A host with no kernel, reporting to the `vmm_sys` ledger.
+
+/// Fault points of this package.
+pub const AT_API: u8 = 16
+pub const AT_CREATE_VM: u8 = 17
+pub const AT_SET_SLOT: u8 = 18
+pub const AT_DELETE_SLOT: u8 = 19
+pub const AT_CREATE_VCPU: u8 = 20
+pub const AT_SET_REGS: u8 = 21
+pub const AT_RUN: u8 = 22
+/// Not a failure: the next API version query returns the injected code.
+pub const AT_API_VALUE: u8 = 23
+
+pub const FAKE_RUN_LEN: u64 = 8192
+priv const FAKE_DATA_AT: u64 = 4096
+
+priv fn refuse(point: u8) needs { vmm_sys.Ledger } fails { std.os.Errno } {
+    let code = vmm_sys.Ledger.fault(point)
+    if code != 0 { fail std.os.Errno { code } }
+}
+
+priv fn fake_fd(what: str) -> i32 needs { vmm_sys.Ledger } {
+    let fd = vmm_sys.Ledger.next_fd()
+    vmm_sys.Ledger.fd_opened(fd)
+    vmm_sys.Ledger.note(what, fd.to_u64())
+    fd
+}
+
+priv fn poke_le(addr: u64, bytes: u64, value: u64) needs { vmm_sys.Ledger } {
+    for i in 0..bytes { vmm_sys.Ledger.poke(addr + i, ((value >> (8 * i)) & 0xFF).to_u8()) }
+}
+
+/// A host with no kernel. Its guest writes 0x42 to port 0xe9 on the first
+/// run of each vCPU and halts on every later one.
+pub layer Host.Fake: Host needs { vmm_sys.Ledger } {
+    fn api_version(key: Key, kvm: i32) -> i32 fails { std.os.Errno } {
+        refuse(AT_API)?
+        let other = vmm_sys.Ledger.fault(AT_API_VALUE)
+        if other != 0 { other } else { kvm_bindings.x86_64.KVM_API_VERSION }
+    }
+    fn check_extension(key: Key, kvm: i32, cap: u64) -> i32 fails { std.os.Errno } {
+        if cap == kvm_bindings.x86_64.KVM_CAP_USER_MEMORY || cap == kvm_bindings.x86_64.KVM_CAP_IMMEDIATE_EXIT { 1 } else { 0 }
+    }
+    fn run_len(key: Key, kvm: i32) -> u64 fails { std.os.Errno } { FAKE_RUN_LEN }
+    fn create_vm(key: Key, kvm: i32) -> i32 fails { std.os.Errno } {
+        refuse(AT_CREATE_VM)?
+        fake_fd("vm")
+    }
+    fn set_tss_addr(key: Key, vm: i32, addr: u64) fails { std.os.Errno } {
+        vmm_sys.Ledger.note("tss", addr)
+    }
+    fn set_slot(key: Key, vm: i32, slot: u32, gpa: u64, len: u64, addr: u64) -> i32 {
+        let code = vmm_sys.Ledger.fault(if len == 0 { AT_DELETE_SLOT } else { AT_SET_SLOT })
+        if code != 0 {
+            if len == 0 { vmm_sys.Ledger.note("FAILED_delete", slot.to_u64()) }
+            return code
+        }
+        if len == 0 {
+            vmm_sys.Ledger.slot_deleted(vm, slot)
+            vmm_sys.Ledger.note("delete", slot.to_u64())
+        } else {
+            vmm_sys.Ledger.slot_set(vm, slot, addr)
+            vmm_sys.Ledger.note("set", slot.to_u64())
+        }
+        0
+    }
+    fn create_vcpu(key: Key, vm: i32, id: u32) -> i32 fails { std.os.Errno } {
+        refuse(AT_CREATE_VCPU)?
+        fake_fd("vcpu")
+    }
+    fn get_regs(key: Key, vcpu: i32) -> kvm_bindings.x86_64.Regs fails { std.os.Errno } { kvm_bindings.x86_64.Regs.zero() }
+    fn set_regs(key: Key, vcpu: i32, regs: kvm_bindings.x86_64.Regs) fails { std.os.Errno } {
+        refuse(AT_SET_REGS)?
+        vmm_sys.Ledger.note("regs", regs.rip)
+    }
+    fn get_sregs(key: Key, vcpu: i32) -> kvm_bindings.x86_64.Sregs fails { std.os.Errno } { kvm_bindings.x86_64.Sregs.zero() }
+    fn set_sregs(key: Key, vcpu: i32, sregs: kvm_bindings.x86_64.Sregs) fails { std.os.Errno } {
+        vmm_sys.Ledger.note("sregs", sregs.cs.base)
+    }
+    fn unmask_in_run(key: Key, vcpu: i32, signal: i32) fails { std.os.Errno } {
+        vmm_sys.Ledger.note("accept", signal.to_u64())
+    }
+    fn run(key: Key, vcpu: i32) -> i32 {
+        let code = vmm_sys.Ledger.fault(AT_RUN)
+        if code != 0 { return code }
+        let page = vmm_sys.Ledger.addr_of(vcpu)
+        let n = vmm_sys.Ledger.runs_of(vcpu)
+        vmm_sys.Ledger.note("run", n)
+        if n == 1 {
+            poke_le(page + kvm_bindings.x86_64.RUN_EXIT_REASON, 4, kvm_bindings.x86_64.KVM_EXIT_IO.to_u64())
+            vmm_sys.Ledger.poke(page + kvm_bindings.x86_64.RUN_IO_DIRECTION, kvm_bindings.x86_64.KVM_EXIT_IO_OUT)
+            vmm_sys.Ledger.poke(page + kvm_bindings.x86_64.RUN_IO_SIZE, 1)
+            poke_le(page + kvm_bindings.x86_64.RUN_IO_PORT, 2, 0xE9)
+            poke_le(page + kvm_bindings.x86_64.RUN_IO_COUNT, 4, 1)
+            poke_le(page + kvm_bindings.x86_64.RUN_IO_DATA_OFFSET, 8, FAKE_DATA_AT)
+            vmm_sys.Ledger.poke(page + FAKE_DATA_AT, 0x42)
+        } else {
+            poke_le(page + kvm_bindings.x86_64.RUN_EXIT_REASON, 4, kvm_bindings.x86_64.KVM_EXIT_HLT.to_u64())
+        }
+        0
+    }
+    fn block(key: Key, signal: i32) { vmm_sys.Ledger.note("block", signal.to_u64()) }
+    fn thread_id(key: Key) -> i32 { 1 }
+    fn send(key: Key, tid: i32, signal: i32) -> i32 {
+        vmm_sys.Ledger.note("send", tid.to_u64())
+        0
+    }
+    fn take(key: Key, signal: i32) -> u64 { 0 }
+}

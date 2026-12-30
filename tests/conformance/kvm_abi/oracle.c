@@ -256,3 +256,29 @@ int abi_segment_nonzero_bytes(const struct kvm_segment *s) {
 uint64_t abi_signal_mask_sigset_offset(void) { return offsetof(struct kvm_signal_mask, sigset); }
 
 int abi_api_version(void) { return KVM_API_VERSION; }
+
+// Offsets in the run page, in the order lib.blood lists them.
+uint64_t abi_offset(uint32_t index) {
+  static const uint64_t table[] = {
+      offsetof(struct kvm_run, immediate_exit),
+      offsetof(struct kvm_run, exit_reason),
+      offsetof(struct kvm_run, io),
+      offsetof(struct kvm_run, kvm_valid_regs),
+      offsetof(struct kvm_run, io.direction),
+      offsetof(struct kvm_run, io.size),
+      offsetof(struct kvm_run, io.port),
+      offsetof(struct kvm_run, io.count),
+      offsetof(struct kvm_run, io.data_offset),
+      offsetof(struct kvm_run, mmio.phys_addr),
+      offsetof(struct kvm_run, mmio.data),
+      offsetof(struct kvm_run, mmio.len),
+      offsetof(struct kvm_run, mmio.is_write),
+      offsetof(struct kvm_run, fail_entry.hardware_entry_failure_reason),
+      offsetof(struct kvm_run, fail_entry.cpu),
+      offsetof(struct kvm_run, internal.suberror),
+  };
+  if (index >= sizeof(table) / sizeof(table[0])) return UINT64_MAX;
+  return table[index];
+}
+
+uint32_t abi_offset_count(void) { return 16; }

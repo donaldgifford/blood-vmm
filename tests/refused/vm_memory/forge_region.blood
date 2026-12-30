@@ -1,0 +1,6 @@
+namespace consumer
+
+pub fn refused(map: vmm_sys.Mapping) -> u64 {
+    let r = vm_memory.Region { map: move map, gpa: 0 }
+    r.gpa()
+}

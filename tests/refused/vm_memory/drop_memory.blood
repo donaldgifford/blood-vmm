@@ -1,0 +1,15 @@
+namespace consumer
+
+priv fn two() -> vm_memory.Memory needs { vmm_sys.Os } fails { std.os.Errno, vm_memory.BadRegion } {
+    let m = vm_memory.Memory.new()
+    try { m.add(0x1000, 4096)? } catch {
+        std.os.Errno { code } => { let _ = m.free(); fail std.os.Errno { code } }
+        vm_memory.BadRegion { why } => { let _ = m.free(); fail vm_memory.BadRegion { why } }
+    }
+    m
+}
+
+pub fn refused() -> u64 needs { vmm_sys.Os } fails { std.os.Errno, vm_memory.BadRegion } {
+    let m = two()?
+    m.len()
+}

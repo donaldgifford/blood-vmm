@@ -1,5 +1,4 @@
-# case diagnostic. Each case is a consumer package the compiler must reject.
-# `accepted` is the control: correct use, which must pass the check.
+# case diagnostic [text the diagnostic must contain]. See ../kvm/cases.txt.
 accepted ok
 call_os_directly privacy_violation
 close_twice use_after_move

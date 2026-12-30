@@ -15,8 +15,8 @@ The first integration example will exercise the public packages with a
 guest that writes `B` to port `0xe9` and halts.
 
 There is no runnable VMM yet. The feasibility experiments for a single-vCPU
-guest pass, and the first two packages, `vmm_sys` and `kvm_bindings`, are in
-[`pkg/`](pkg/README.md). Run the package gate and the experiments with
+guest pass, and the first four packages, `vmm_sys`, `kvm_bindings`, `kvm` and
+`vm_memory`, are in [`pkg/`](pkg/README.md). Run the package gate and the experiments with
 `just test`.
 Start with the [setup investigation](docs/investigation/0001-prepare-blood-vmm-for-phase-0.md)
 and the [architecture and implementation plans](docs/index.md).

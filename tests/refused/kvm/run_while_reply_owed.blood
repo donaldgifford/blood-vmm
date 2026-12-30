@@ -1,0 +1,57 @@
+namespace consumer
+
+/// Ends a vCPU, a slot and their VM, in that order. The RAM a slot borrows
+/// cannot be moved in the same call, so the caller frees it afterwards.
+priv fn release(move v: kvm.Vcpu, move pin: kvm.Pin, move vm: kvm.Vm) needs { kvm.Host, vmm_sys.Os } {
+    let _ = v.close()
+    match pin.remove(vm) {
+        .Ok(_) => { let _ = vm.close() }
+        .Err(back) => { let proof = vm.close(); end(move back, proof) }
+    }
+}
+
+priv fn end(move p: kvm.Pin, proof: kvm.Closed) {
+    match p.discard(proof) { .Ok(_) => (), .Err(again) => end(move again, proof) }
+}
+
+priv fn zeros(move reply: kvm.Reply) needs { vmm_sys.Os } {
+    let data: Vec<u8> = []
+    for _ in 0..reply.size() { data.push(0) }
+    match reply.give(data) { .Ok(_) => (), .Err(back) => zeros(move back) }
+}
+
+priv fn one_exit(mut v: kvm.Vcpu) -> bool needs { kvm.Host, vmm_sys.Os } fails { std.os.Errno, kvm.BadExit } {
+    let (event, owed) = v.run()?.split()
+    // The first reply is still owed here.
+    let again = try { v.run()? } catch {
+        std.os.Errno { code } => { match owed { .Some(reply) => zeros(move reply), .None => () }; fail std.os.Errno { code } }
+        kvm.BadExit { why } => { match owed { .Some(reply) => zeros(move reply), .None => () }; fail kvm.BadExit { why } }
+    }
+    let (_, second) = again.split()
+    match second { .Some(reply) => zeros(move reply), .None => () }
+    match owed { .Some(reply) => zeros(move reply), .None => () }
+    event == .Halt
+}
+
+pub fn refused() -> bool needs { kvm.Host, vmm_sys.Os } fails { std.os.Errno, kvm.WrongApi } {
+    let k = kvm.Kvm.open()?
+    let ram = try { vmm_sys.Mapping.anonymous(8192)? } catch { std.os.Errno { code } => { let _ = k.close(); fail std.os.Errno { code } } }
+    let vm = try { k.create_vm()? } catch { std.os.Errno { code } => { let _ = ram.free(); let _ = k.close(); fail std.os.Errno { code } } }
+    let pin = try { vm.pin(0, 0x1000, ram)? } catch { std.os.Errno { code } => { let _ = vm.close(); let _ = ram.free(); let _ = k.close(); fail std.os.Errno { code } } }
+    let v = try { vm.create_vcpu(k, 0)? } catch {
+        std.os.Errno { code } => {
+            match pin.remove(vm) { .Ok(_) => { let _ = vm.close() }, .Err(back) => { let proof = vm.close(); end(move back, proof) } }
+            let _ = ram.free()
+            let _ = k.close()
+            fail std.os.Errno { code }
+        }
+    }
+    let halted = try { one_exit(mut v)? } catch {
+        std.os.Errno { .. } => false
+        kvm.BadExit { .. } => false
+    }
+    release(move v, move pin, move vm)
+    let _ = ram.free()
+    let _ = k.close()
+    halted
+}

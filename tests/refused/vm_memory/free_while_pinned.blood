@@ -1,0 +1,17 @@
+namespace consumer
+
+priv fn two() -> vm_memory.Memory needs { vmm_sys.Os } fails { std.os.Errno, vm_memory.BadRegion } {
+    let m = vm_memory.Memory.new()
+    try { m.add(0x1000, 4096)? } catch {
+        std.os.Errno { code } => { let _ = m.free(); fail std.os.Errno { code } }
+        vm_memory.BadRegion { why } => { let _ = m.free(); fail vm_memory.BadRegion { why } }
+    }
+    m
+}
+
+pub fn refused(vm: kvm.Vm) -> u64 needs { kvm.Host, vmm_sys.Os } fails { std.os.Errno, vm_memory.BadRegion, vm_memory.NoRegion } {
+    let m = two()?
+    let pin = vm.pin(0, 0x1000, m.at(0)?.mapping())?
+    let _ = m.free()
+    match pin.remove(vm) { .Ok(_) => 0, .Err(back) => { let n = back.slot().to_u64(); let _ = back.remove(vm); n } }
+}

@@ -1,0 +1,94 @@
+namespace kvm
+
+// Owners for the KVM device, a VM and a slot. vcpu.blood has the vCPU and
+// exit.blood its exits. Each owner is linear and holds a `vmm_sys.Fd`.
+
+@derive(Copy, Eq, Show)
+pub struct WrongApi { pub got: i32 }
+
+/// The KVM device.
+pub linear struct Kvm { priv fd: vmm_sys.Fd }
+
+/// Opens `/dev/kvm` and checks the API version.
+pub fn Kvm.open() -> Kvm needs { Host, vmm_sys.Os } fails { std.os.Errno, WrongApi } {
+    let fd = vmm_sys.Fd.open(c"/dev/kvm", vmm_sys.O_RDWR + vmm_sys.O_CLOEXEC)?
+    let got = try { Host.api_version(key(), fd.raw())? } catch {
+        std.os.Errno { code } => { let _ = fd.close(); fail std.os.Errno { code } }
+    }
+    if got != kvm_bindings.x86_64.KVM_API_VERSION {
+        let _ = fd.close()
+        fail WrongApi { got }
+    }
+    Kvm { fd: move fd }
+}
+
+/// What `KVM_CHECK_EXTENSION` returns for a capability ID from
+/// `kvm_bindings`. Zero means the host does not have it.
+pub fn Kvm.extension(k: Kvm, cap: u64) -> i32 needs { Host } fails { std.os.Errno } {
+    Host.check_extension(key(), k.fd.raw(), cap)?
+}
+
+/// The length of a vCPU run page on this host.
+pub fn Kvm.run_len(k: Kvm) -> u64 needs { Host } fails { std.os.Errno } {
+    Host.run_len(key(), k.fd.raw())?
+}
+
+/// Returns zero, or the error number when the host refuses.
+pub fn Kvm.close(move k: Kvm) -> i32 needs { vmm_sys.Os } {
+    let Kvm { fd } = move k
+    fd.close()
+}
+
+/// A VM descriptor. It holds no guest RAM.
+pub linear struct Vm { priv fd: vmm_sys.Fd }
+
+pub fn Kvm.create_vm(k: Kvm) -> Vm needs { Host } fails { std.os.Errno } {
+    Vm { fd: vmm_sys.Fd.adopt(Host.create_vm(key(), k.fd.raw())?) }
+}
+
+/// Reserves three pages of guest physical space for the task state segment.
+/// Intel hosts need it before the first vCPU runs.
+pub fn Vm.set_tss_addr(vm: Vm, addr: u64) needs { Host } fails { std.os.Errno } {
+    Host.set_tss_addr(key(), vm.fd.raw(), addr)?
+}
+
+/// Proof that one VM is gone. Only `Vm.close` makes one. `code` is the
+/// error number from the close, or zero.
+@derive(Copy)
+pub struct Closed { priv fd: i32, pub code: i32 }
+
+pub fn Vm.close(move vm: Vm) -> Closed needs { vmm_sys.Os } {
+    let Vm { fd } = move vm
+    let raw = fd.raw()
+    Closed { fd: raw, code: fd.close() }
+}
+
+/// A registered slot. It borrows the RAM behind it, so that RAM cannot be
+/// moved or released while the pin exists.
+pub linear struct Pin { priv ram: view vmm_sys.Mapping, priv vm_fd: i32, priv slot: u32 }
+
+/// Registers `ram` as guest memory at `gpa`.
+pub fn Vm.pin(vm: Vm, slot: u32, gpa: u64, ram: vmm_sys.Mapping) -> Pin from { ram } needs { Host } fails { std.os.Errno } {
+    let code = Host.set_slot(key(), vm.fd.raw(), slot, gpa, ram.len(), ram.span().addr())
+    if code != 0 { fail std.os.Errno { code } }
+    Pin { ram, vm_fd: vm.fd.raw(), slot }
+}
+
+pub fn Pin.slot(p: Pin) -> u32 { p.slot }
+
+/// Removes the slot. Gives the pin back when the kernel refuses or the VM
+/// is the wrong one.
+pub fn Pin.remove(move p: Pin, vm: Vm) -> Result<(), Pin> needs { Host } {
+    if p.vm_fd != vm.fd.raw() { return .Err(move p) }
+    if Host.set_slot(key(), p.vm_fd, p.slot, 0, 0, 0) != 0 { return .Err(move p) }
+    let Pin { .. } = move p
+    .Ok(())
+}
+
+/// Ends a pin whose removal failed. It needs proof that the pin's VM is
+/// closed, because only then does the kernel hold no reference to the RAM.
+pub fn Pin.discard(move p: Pin, proof: Closed) -> Result<(), Pin> {
+    if p.vm_fd != proof.fd { return .Err(move p) }
+    let Pin { .. } = move p
+    .Ok(())
+}

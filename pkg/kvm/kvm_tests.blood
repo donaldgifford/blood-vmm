@@ -1,0 +1,469 @@
+namespace kvm
+
+// A small machine for this package's tests: the device, one region of RAM,
+// one VM with one slot. A layer holds them and releases them in order. The
+// vCPU is a local of the test, because running it needs a `mut` borrow.
+
+priv const RAM_GPA: u64 = 0x1000
+priv const RAM_LEN: u64 = 0x2000
+priv const TSS_ADDR: u64 = 0xFFFBD000
+
+/// A VM and its slots. The slots borrow RAM this struct does not hold.
+priv linear struct Board { vm: Vm, pins: Vec<Pin> }
+
+priv fn discard(move p: Pin, proof: Closed) {
+    match p.discard(proof) { .Ok(_) => (), .Err(again) => discard(move again, proof) }
+}
+
+/// Removes every slot, then closes the VM. A slot whose removal failed is
+/// ended only after the VM is closed.
+priv fn board_end(move b: Board) needs { Host, vmm_sys.Os } {
+    let Board { vm, pins } = move b
+    let left: Vec<Pin> = []
+    for p in move pins {
+        match p.remove(vm) { .Ok(_) => (), .Err(back) => left.push(move back) }
+    }
+    let proof = vm.close()
+    for p in move left { discard(move p, proof) }
+}
+
+priv fn board_new(k: Kvm, ram: vmm_sys.Mapping) -> Board from { ram } needs { Host, vmm_sys.Os } fails { std.os.Errno } {
+    let vm = k.create_vm()?
+    try { vm.set_tss_addr(TSS_ADDR)? } catch {
+        std.os.Errno { code } => { let _ = vm.close(); fail std.os.Errno { code } }
+    }
+    let pin = try { vm.pin(0, RAM_GPA, ram)? } catch {
+        std.os.Errno { code } => { let _ = vm.close(); fail std.os.Errno { code } }
+    }
+    let pins: Vec<Pin> = []
+    pins.push(move pin)
+    Board { vm: move vm, pins: move pins }
+}
+
+priv fn kvm_end(move k: Kvm) needs { vmm_sys.Os } { let _ = k.close() }
+
+priv fn ram_end(move ram: vmm_sys.Mapping) needs { vmm_sys.Os } { let _ = ram.free() }
+
+/// RAM with `code` at its first byte.
+priv fn ram_new(code: Vec<u8>) -> vmm_sys.Mapping needs { vmm_sys.Os } fails { std.os.Errno } {
+    let ram = vmm_sys.Mapping.anonymous(RAM_LEN)?
+    let loaded = try { ram.write(0, code)?; true } catch { vmm_sys.OutOfRange { .. } => false }
+    if !loaded {
+        let _ = ram.free()
+        fail std.os.Errno { code: vmm_sys.EIO }
+    }
+    ram
+}
+
+/// A vCPU in real mode, about to execute the first byte of RAM.
+priv fn vcpu_new(b: Board, k: Kvm) -> Vcpu needs { Host, vmm_sys.Os } fails { std.os.Errno } {
+    let v = b.vm.create_vcpu(k, 0)?
+    try {
+        let sregs = v.sregs()?
+        sregs.cs.base = 0
+        sregs.cs.selector = 0
+        v.set_sregs(sregs)?
+        let regs = kvm_bindings.x86_64.Regs.zero()
+        regs.rip = RAM_GPA
+        regs.rflags = 2
+        v.set_regs(regs)?
+    } catch {
+        std.os.Errno { code } => { let _ = v.close(); fail std.os.Errno { code } }
+    }
+    v
+}
+
+priv service Rig {
+    fn vcpu() -> Vcpu fails { std.os.Errno };
+    fn extension(cap: u64) -> i32 fails { std.os.Errno };
+    fn run_len() -> u64 fails { std.os.Errno };
+}
+
+priv layer Rig.Up(code: Vec<u8>): Rig needs { Host, vmm_sys.Os } fails { std.os.Errno, WrongApi } {
+    let k: Kvm = Kvm.open()?
+    defer kvm_end(move k)
+    let ram: vmm_sys.Mapping = ram_new(code)?
+    defer ram_end(move ram)
+    let board: Board = board_new(k, ram)?
+    defer board_end(move board)
+
+    fn vcpu() -> Vcpu fails { std.os.Errno } { vcpu_new(board, k)? }
+    fn extension(cap: u64) -> i32 fails { std.os.Errno } { k.extension(cap)? }
+    fn run_len() -> u64 fails { std.os.Errno } { k.run_len()? }
+}
+
+/// Gives `reply` its full size of `answer` bytes.
+priv fn answer_with(move reply: Reply, answer: u8) needs { vmm_sys.Os } {
+    let data: Vec<u8> = []
+    for _ in 0..reply.size() { data.push(answer) }
+    match reply.give(data) { .Ok(_) => (), .Err(back) => answer_with(move back, answer) }
+}
+
+/// Runs until a halt, a shutdown or `max` exits. Answers every input with
+/// `answer` bytes. A failure ends the list with `Unknown`: 9000 plus the
+/// error number, or 8000 for a refused exit record.
+priv fn drive(mut v: Vcpu, max: u64, answer: u8) -> Vec<Event> needs { Host, vmm_sys.Os } {
+    let seen: Vec<Event> = []
+    for _ in 0..max {
+        let step = try { v.run()? } catch {
+            std.os.Errno { code } => { seen.push(.Unknown { reason: 9000 + code.to_u32() }); return seen }
+            BadExit { .. } => { seen.push(.Unknown { reason: 8000 }); return seen }
+        }
+        let (event, owed) = step.split()
+        match owed { .Some(reply) => answer_with(move reply, answer), .None => () }
+        let last = event == .Halt || event == .Shutdown || event == .Interrupted
+        seen.push(event)
+        if last { break }
+    }
+    seen
+}
+
+/// One guest from start to teardown. Returns what it did.
+priv fn guest(code: Vec<u8>, max: u64, answer: u8) -> Vec<Event> needs { Host, vmm_sys.Os } fails { std.os.Errno, WrongApi } {
+    provide { Rig.Up(code) } {
+        let v = Rig.vcpu()?
+        let seen = drive(mut v, max, answer)
+        let closed = v.close()
+        if closed != 0 { fail std.os.Errno { code: closed } }
+        seen
+    }
+}
+
+// mov al, 0x42; out 0xe9, al; hlt
+priv fn code_out() -> Vec<u8> { [0xB0, 0x42, 0xE6, 0xE9, 0xF4] }
+
+priv fn clean() -> bool needs { vmm_sys.Audit } {
+    vmm_sys.Audit.open_fds() == 0 && vmm_sys.Audit.live_maps() == 0 && vmm_sys.Audit.live_slots() == 0 && vmm_sys.Audit.bad_releases() == 0 && vmm_sys.Audit.dangling() == 0
+}
+
+/// One fake lifecycle. Returns the error number, or zero.
+priv fn fake_cycle() -> i32 needs { Host, vmm_sys.Os } {
+    try {
+        let seen = guest(code_out(), 4, 0)?
+        if seen.len() == 2 && seen[1] == .Halt { 0 } else {
+            match seen[seen.len() - 1] { .Unknown { reason } => reason.to_i32() - 9000, _ => -2 }
+        }
+    } catch {
+        std.os.Errno { code } => code
+        WrongApi { .. } => -1
+    }
+}
+
+// ─── Against the fake host ──────────────────────────────────────────
+
+test "fake: a lifecycle acquires and releases in order" {
+    provide { vmm_sys.Ledger.Memory } {
+        provide { vmm_sys.Os.Fake, Host.Fake } {
+            let seen = guest(code_out(), 4, 0)?
+            assert seen.len() == 2
+            assert seen[0] == .IoOut { port: 0xE9, width: 1, count: 1, data: [0x42] }
+            assert seen[1] == .Halt
+            assert vmm_sys.Audit.trace() == "open:101 map:8192 vm:102 tss:4294692864 set:0 vcpu:103 map_fd:103 sregs:0 regs:4096 run:1 run:2 unmap:8192 close:103 delete:0 close:102 unmap:8192 close:101"
+            assert clean()
+        }
+    }
+}
+
+test "fake: a failure at each acquisition point leaves nothing behind" {
+    for point in [vmm_sys.AT_OPEN, AT_API, vmm_sys.AT_MAP, AT_CREATE_VM, AT_SET_SLOT, AT_CREATE_VCPU, vmm_sys.AT_MAP_FD, AT_SET_REGS, AT_RUN] {
+        provide { vmm_sys.Ledger.Memory } {
+            provide { vmm_sys.Os.Fake, Host.Fake } {
+                vmm_sys.Audit.fail_at(point, 1, vmm_sys.ENOMEM)
+                assert fake_cycle() == vmm_sys.ENOMEM
+                assert vmm_sys.Audit.faults_fired() == 1
+                assert clean()
+                assert !vmm_sys.Audit.trace().contains("FAILED")
+            }
+        }
+    }
+}
+
+test "fake: a failure on the second run leaves nothing behind" {
+    provide { vmm_sys.Ledger.Memory } {
+        provide { vmm_sys.Os.Fake, Host.Fake } {
+            vmm_sys.Audit.fail_at(AT_RUN, 2, vmm_sys.EFAULT)
+            assert fake_cycle() == vmm_sys.EFAULT
+            assert clean()
+        }
+    }
+}
+
+test "fake: an old API version is refused and the device is closed" {
+    provide { vmm_sys.Ledger.Memory } {
+        provide { vmm_sys.Os.Fake, Host.Fake } {
+            vmm_sys.Audit.fail_at(AT_API_VALUE, 1, 11)
+            let got = try { let k = Kvm.open()?; let _ = k.close(); 0 } catch {
+                std.os.Errno { .. } => -1
+                WrongApi { got } => got
+            }
+            assert got == 11
+            assert vmm_sys.Audit.trace() == "open:101 close:101"
+            assert clean()
+        }
+    }
+}
+
+test "fake: a failed slot removal closes the VM before the RAM is unmapped" {
+    provide { vmm_sys.Ledger.Memory } {
+        provide { vmm_sys.Os.Fake, Host.Fake } {
+            vmm_sys.Audit.fail_at(AT_DELETE_SLOT, 1, vmm_sys.EFAULT)
+            assert fake_cycle() == 0
+            assert vmm_sys.Audit.trace().contains("FAILED_delete:0 close:102 unmap:8192 close:101")
+            assert vmm_sys.Audit.dangling() == 0
+            assert clean()
+        }
+    }
+}
+
+test "fake: a pin is given back by the wrong VM and by the wrong proof" {
+    provide { vmm_sys.Ledger.Memory } {
+        provide { vmm_sys.Os.Fake, Host.Fake } {
+            let ok = try { wrong_vm_and_proof()? } catch {
+                std.os.Errno { .. } => false
+                WrongApi { .. } => false
+            }
+            assert ok
+            assert clean()
+        }
+    }
+}
+
+test "fake: an interrupted run reports Interrupted and does not read the page" {
+    provide { vmm_sys.Ledger.Memory } {
+        provide { vmm_sys.Os.Fake, Host.Fake } {
+            vmm_sys.Audit.fail_at(AT_RUN, 1, vmm_sys.EINTR)
+            let seen = guest(code_out(), 4, 0)?
+            assert seen.len() == 1
+            assert seen[0] == .Interrupted
+            assert clean()
+        }
+    }
+}
+
+test "fake: the stop signal number is checked and each call reaches the host" {
+    provide { vmm_sys.Ledger.Memory } {
+        provide { vmm_sys.Os.Fake, Host.Fake } {
+            let low = try { StopSignal.block(0)?.number() } catch { std.os.Errno { code } => -code }
+            let high = try { StopSignal.block(65)?.number() } catch { std.os.Errno { code } => -code }
+            assert low == -vmm_sys.EINVAL && high == -vmm_sys.EINVAL
+            let sig = StopSignal.block(10)?
+            assert sig.number() == 10
+            assert sig.send(7) == 0
+            assert sig.take() == 0
+            assert vmm_sys.Audit.trace() == "block:10 send:7"
+        }
+    }
+}
+
+/// Two VMs. A pin of the first is refused by the second, and by the proof
+/// that the second closed.
+priv fn wrong_vm_and_proof() -> bool needs { Host, vmm_sys.Os } fails { std.os.Errno, WrongApi } {
+    let k = Kvm.open()?
+    let ram = try { vmm_sys.Mapping.anonymous(RAM_LEN)? } catch { std.os.Errno { code } => { let _ = k.close(); fail std.os.Errno { code } } }
+    let one = try { k.create_vm()? } catch { std.os.Errno { code } => { let _ = ram.free(); let _ = k.close(); fail std.os.Errno { code } } }
+    let two = try { k.create_vm()? } catch { std.os.Errno { code } => { let _ = one.close(); let _ = ram.free(); let _ = k.close(); fail std.os.Errno { code } } }
+    let pin = try { one.pin(0, RAM_GPA, ram)? } catch { std.os.Errno { code } => { let _ = two.close(); let _ = one.close(); let _ = ram.free(); let _ = k.close(); fail std.os.Errno { code } } }
+    // The wrong VM gives the pin back.
+    let back = match pin.remove(two) {
+        .Err(back) => back
+        .Ok(_) => { let _ = two.close(); let _ = one.close(); let _ = ram.free(); let _ = k.close(); return false }
+    }
+    // So does proof that the wrong VM closed.
+    let proof_two = two.close()
+    let again = match back.discard(proof_two) {
+        .Err(again) => again
+        .Ok(_) => { let _ = one.close(); let _ = ram.free(); let _ = k.close(); return false }
+    }
+    // Its own VM removes it.
+    match again.remove(one) {
+        .Ok(_) => ()
+        .Err(left) => { discard(move left, one.close()); let _ = ram.free(); let _ = k.close(); return false }
+    }
+    let closed_one = one.close().code
+    let freed = ram.free()
+    let closed = k.close()
+    proof_two.code == 0 && closed_one == 0 && freed == 0 && closed == 0
+}
+
+// ─── Against KVM ────────────────────────────────────────────────────
+// Tagged `kvm`. tests/run.sh leaves them out, and says so, on a host with
+// no usable /dev/kvm.
+
+@tag("kvm")
+test "kvm: the device reports its version, capabilities and run page length" {
+    provide { vmm_sys.Os.Live, Host.Live } {
+        provide { Rig.Up(code_out()) } {
+            assert Rig.extension(kvm_bindings.x86_64.KVM_CAP_USER_MEMORY)? != 0
+            assert Rig.extension(kvm_bindings.x86_64.KVM_CAP_IMMEDIATE_EXIT)? != 0
+            assert Rig.extension(kvm_bindings.x86_64.KVM_CAP_NR_VCPUS)? >= 1
+            let len = Rig.run_len()?
+            assert len >= 4096 && len % 4096 == 0
+        }
+    }
+}
+
+@tag("kvm")
+test "kvm: a guest writes a byte to a port and halts" {
+    provide { vmm_sys.Os.Live, Host.Live } {
+        let seen = guest(code_out(), 4, 0)?
+        assert seen.len() == 2
+        assert seen[0] == .IoOut { port: 0xE9, width: 1, count: 1, data: [0x42] }
+        assert seen[1] == .Halt
+    }
+}
+
+@tag("kvm")
+test "kvm: a port input is answered through the reply" {
+    provide { vmm_sys.Os.Live, Host.Live } {
+        // in al, 0x10; out 0xe9, al; hlt
+        let seen = guest([0xE4, 0x10, 0xE6, 0xE9, 0xF4], 4, 0x5A)?
+        assert seen.len() == 3
+        assert seen[0] == .IoIn { port: 0x10, width: 1, count: 1 }
+        assert seen[1] == .IoOut { port: 0xE9, width: 1, count: 1, data: [0x5A] }
+        assert seen[2] == .Halt
+    }
+}
+
+@tag("kvm")
+test "kvm: a wide port output carries every byte" {
+    provide { vmm_sys.Os.Live, Host.Live } {
+        // mov ax, 0xBEEF; out 0x80, ax; hlt
+        let seen = guest([0xB8, 0xEF, 0xBE, 0xE7, 0x80, 0xF4], 4, 0)?
+        assert seen.len() == 2
+        assert seen[0] == .IoOut { port: 0x80, width: 2, count: 1, data: [0xEF, 0xBE] }
+    }
+}
+
+@tag("kvm")
+test "kvm: a write outside RAM is an MMIO write" {
+    provide { vmm_sys.Os.Live, Host.Live } {
+        // mov al, 0x33; mov [0x9000], al; hlt
+        let seen = guest([0xB0, 0x33, 0xA2, 0x00, 0x90, 0xF4], 4, 0)?
+        assert seen.len() == 2
+        assert seen[0] == .MmioWrite { addr: 0x9000, data: [0x33] }
+        assert seen[1] == .Halt
+    }
+}
+
+@tag("kvm")
+test "kvm: a read outside RAM is an MMIO read answered through the reply" {
+    provide { vmm_sys.Os.Live, Host.Live } {
+        // mov al, [0x9000]; out 0xe9, al; hlt
+        let seen = guest([0xA0, 0x00, 0x90, 0xE6, 0xE9, 0xF4], 4, 0x77)?
+        assert seen.len() == 3
+        assert seen[0] == .MmioRead { addr: 0x9000, len: 1 }
+        assert seen[1] == .IoOut { port: 0xE9, width: 1, count: 1, data: [0x77] }
+        assert seen[2] == .Halt
+    }
+}
+
+@tag("kvm")
+test "kvm: registers read back, and the instruction pointer moves past a halt" {
+    provide { vmm_sys.Os.Live, Host.Live } {
+        let rips = provide { Rig.Up(code_out()) } {
+            let v = Rig.vcpu()?
+            let before = try { v.regs()?.rip } catch { std.os.Errno { .. } => 0 }
+            let seen = drive(mut v, 4, 0)
+            let after = try { v.regs()?.rip } catch { std.os.Errno { .. } => 0 }
+            let runs = v.runs()
+            let _ = v.close()
+            (before, after, runs, seen.len())
+        }
+        assert rips.0 == RAM_GPA
+        assert rips.1 == RAM_GPA + 5
+        assert rips.2 == 2 && rips.3 == 2
+    }
+}
+
+@tag("kvm")
+test "kvm: immediate_exit returns a spinning guest at once" {
+    provide { vmm_sys.Os.Live, Host.Live } {
+        // jmp $
+        let seen = provide { Rig.Up([0xEB, 0xFE]) } {
+            let v = Rig.vcpu()?
+            v.set_immediate_exit(true)
+            let seen = drive(mut v, 1, 0)
+            let _ = v.close()
+            seen
+        }
+        assert seen.len() == 1
+        assert seen[0] == .Interrupted
+    }
+}
+
+@tag("kvm")
+test "kvm: fifty lifecycles leave the lowest free descriptor where it was" {
+    provide { vmm_sys.Os.Live, Host.Live } {
+        let before = vmm_sys.Fd.open(c"/dev/null", vmm_sys.O_RDWR)?
+        let first = before.raw()
+        assert before.close() == 0
+        for _ in 0..50u64 {
+            let seen = guest(code_out(), 4, 0)?
+            assert seen.len() == 2
+        }
+        let after = vmm_sys.Fd.open(c"/dev/null", vmm_sys.O_RDWR)?
+        let last = after.raw()
+        assert after.close() == 0
+        assert last == first
+    }
+}
+
+/// The worker's side of a stop. It owns the whole machine.
+priv fn stop_worker(
+    tid: std.sync.Atomic<i32>, entered: std.sync.Atomic<u8>, stop: std.sync.Atomic<u8>, sent: std.sync.Atomic<u8>,
+) -> u64 needs { Host, vmm_sys.Os } {
+    try {
+        // Block here too: the test runner started this thread earlier.
+        let sig = StopSignal.block(10)?
+        let before = sig.take()
+        provide { Rig.Up([0xEB, 0xFE]) } {
+            let v = Rig.vcpu()?
+            let accepted = try { v.accept(sig)?; true } catch { std.os.Errno { .. } => false }
+            let stopped = false
+            if accepted {
+                tid.store(thread_id(), .SeqCst)
+                loop {
+                    entered.store(1, .SeqCst)
+                    let seen = drive(mut v, 1, 0)
+                    if seen.len() != 1 || seen[0] != .Interrupted { break }
+                    if stop.load(.SeqCst) == 1 { stopped = true; break }
+                }
+            } else {
+                tid.store(-1, .SeqCst)
+            }
+            let closed = v.close()
+            while sent.load(.SeqCst) == 0 { }
+            // 100 for a clean stop, plus the signals taken afterwards.
+            if stopped && closed == 0 && before == 0 { 100 + sig.take() } else { 0 }
+        }
+    } catch {
+        std.os.Errno { .. } => { tid.store(-1, .SeqCst); 0 }
+        WrongApi { .. } => { tid.store(-1, .SeqCst); 0 }
+    }
+}
+
+@tag("kvm")
+test "kvm: a spinning guest is stopped from another thread and one signal is taken" {
+    provide { vmm_sys.Os.Live, Host.Live, std.tasks.PoolTasks } {
+        for round in 0..20u64 {
+            let sig = StopSignal.block(10)?
+            let tid = std.sync.Atomic.new(0i32)
+            let entered = std.sync.Atomic.new(0u8)
+            let stop = std.sync.Atomic.new(0u8)
+            let sent = std.sync.Atomic.new(0u8)
+            let got = scope {
+                let t = fork { stop_worker(tid, entered, stop, sent) }
+                while tid.load(.SeqCst) == 0 || (tid.load(.SeqCst) > 0 && entered.load(.SeqCst) == 0) { }
+                // Vary how far into the run the stop lands.
+                let burn: u64 = 0
+                for i in 0..(round * 20000) { burn = burn + i }
+                stop.store(1, .SeqCst)
+                let code = if tid.load(.SeqCst) > 0 && burn >= 0 { sig.send(tid.load(.SeqCst)) } else { -1 }
+                sent.store(1, .SeqCst)
+                let result = t.join_ok()
+                if code == 0 { result } else { 0 }
+            }
+            assert got == 101
+        }
+    }
+}

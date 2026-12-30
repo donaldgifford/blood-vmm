@@ -1,0 +1,15 @@
+# case diagnostic [text the diagnostic must contain]. Each case is a consumer
+# package the compiler must reject, with that diagnostic and no other kind.
+# `accepted` is the control: correct use, which must pass the check.
+accepted ok
+call_host_directly privacy_violation
+close_vcpu_while_reply_owed live_view move `v` while view `step` borrows it
+drop_pin live_view move `ram` while view `pin` borrows it
+drop_reply linear_not_consumed
+drop_vcpu linear_not_consumed `v`
+forge_closed_proof privacy_violation
+forge_stop_signal privacy_violation
+free_ram_while_pinned live_view move `ram` while view `pin` borrows it
+match_step_directly privacy_violation
+read_vcpu_page sealed_field_read `page` is private
+run_while_reply_owed live_view `v` while view `owed` borrows it

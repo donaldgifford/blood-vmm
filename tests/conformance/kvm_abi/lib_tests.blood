@@ -189,3 +189,12 @@ test "a zeroed segment reaches C with zero padding" {
         assert Oracle.segment_nonzero_bytes(kvm_bindings.x86_64.Segment.zero()) == 0
     }
 }
+
+test "run page offsets match C" {
+    provide { Oracle } {
+        assert Oracle.offset_count() == OFFSET_COUNT
+        for i in 0..16 {
+            assert Oracle.offset(i.to_u32()) == offset(i.to_u32())
+        }
+    }
+}

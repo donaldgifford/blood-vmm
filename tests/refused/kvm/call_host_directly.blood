@@ -1,0 +1,5 @@
+namespace consumer
+
+pub fn refused() -> i32 needs { kvm.Host } {
+    kvm.Host.run(kvm.Key { sealed: 0 }, 3)
+}
