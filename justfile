@@ -64,8 +64,9 @@ fmt-prettier +files:
 
 # ─── Blood ──────────────────────────────────────────────────────────
 
-# Every directory that roots a Blood package or workspace
-blood_roots := "spikes/p00/ws spikes/p01 spikes/p02 spikes/p03 spikes/p04/ws spikes/p04b/ws spikes/p05 spikes/p06/ws spikes/p08 spikes/p11/ws"
+# Every directory that roots a Blood package or workspace. `.` is the
+# workspace for pkg/ and tests/conformance.
+blood_roots := ". spikes/p00/ws spikes/p01 spikes/p02 spikes/p03 spikes/p04/ws spikes/p04b/ws spikes/p05 spikes/p06/ws spikes/p08 spikes/p11/ws"
 
 # Toolchain version on PATH, such as 0.0.22
 blood_version := `blood --version 2>/dev/null | awk '{print $2}' || echo unknown`
@@ -75,7 +76,7 @@ blood_version := `blood --version 2>/dev/null | awk '{print $2}' || echo unknown
 blood-check:
     @db="$(mktemp -d)"; trap 'rm -rf "$db"' EXIT; \
     for d in {{blood_roots}}; do \
-      printf '%-18s ' "$d"; (cd "$d" && blood --db "$db/$(echo "$d" | tr / _)" check 2>&1 | tail -n 1) || exit 1; \
+      printf '%-18s ' "$d"; (cd "$d" && blood --db "$db/$(echo "$d" | tr /. __)" check 2>&1 | tail -n 1) || exit 1; \
     done
 
 # Lint every Blood package (warnings fail, advice is printed)
@@ -83,7 +84,7 @@ blood-check:
 blood-lint:
     @db="$(mktemp -d)"; trap 'rm -rf "$db"' EXIT; rc=0; \
     for d in {{blood_roots}}; do \
-      echo "== $d"; (cd "$d" && blood --db "$db/$(echo "$d" | tr / _)" lint) || rc=1; \
+      echo "== $d"; (cd "$d" && blood --db "$db/$(echo "$d" | tr /. __)" lint) || rc=1; \
     done; exit $rc
 
 # Finish gate for Blood code: check, then lint
@@ -108,9 +109,18 @@ blood-api-diff version=blood_version:
 
 # ─── Test ───────────────────────────────────────────────────────────
 
+# Run the package gate and every Phase 0 spike
+[group('test')]
+test: test-pkg test-spikes
+
+# Package gate: tests in both profiles, dependencies, misuse cases, planted defects
+[group('test')]
+test-pkg:
+    @tests/run.sh
+
 # Run every Phase 0 spike (KVM spikes report BLOCKED without /dev/kvm)
 [group('test')]
-test:
+test-spikes:
     @for r in spikes/p*/run.sh; do [ -x "$r" ] || continue; echo "== $r"; "$r"; done
 
 # ─── Composite gates ────────────────────────────────────────────────

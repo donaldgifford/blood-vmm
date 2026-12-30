@@ -1,0 +1,73 @@
+namespace vmm_sys
+
+// The host calls this package makes, behind one service. `Os.Live` calls
+// libc. `Os.Fake` in fake.blood keeps a ledger instead, for tests.
+
+pub const O_RDONLY: i32 = 0
+pub const O_RDWR: i32 = 2
+pub const O_CLOEXEC: i32 = 0x80000
+
+pub const ENOENT: i32 = 2
+pub const EINTR: i32 = 4
+pub const EIO: i32 = 5
+pub const EBADF: i32 = 9
+pub const EAGAIN: i32 = 11
+pub const ENOMEM: i32 = 12
+pub const EFAULT: i32 = 14
+pub const EINVAL: i32 = 22
+
+priv const PROT_READ: i32 = 1
+priv const PROT_WRITE: i32 = 2
+priv const MAP_SHARED: i32 = 1
+priv const MAP_PRIVATE: i32 = 2
+priv const MAP_ANONYMOUS: i32 = 0x20
+
+/// Proof that a call comes from this package.
+@derive(Copy)
+pub struct Key { priv sealed: u8 }
+
+priv fn key() -> Key { Key { sealed: 0 } }
+
+/// Host calls. Public so other packages can name it in `needs`. Keyed so
+/// only this package can call it.
+pub shareable service Os {
+    fn open(key: Key, path: std.ffi.CStr, flags: i32) -> i32 fails { std.os.Errno };
+    /// Returns zero, or the error number.
+    fn close(key: Key, fd: i32) -> i32;
+    fn map_anon(key: Key, len: u64) -> u64 fails { std.os.Errno };
+    fn map_fd(key: Key, fd: i32, len: u64) -> u64 fails { std.os.Errno };
+    /// Returns zero, or the error number.
+    fn unmap(key: Key, addr: u64, len: u64) -> i32;
+    fn read(key: Key, addr: u64, mut out: [u8]);
+    fn write(key: Key, addr: u64, data: [u8]);
+}
+
+priv shareable extern service Raw {
+    fn open(path: std.ffi.CStr, flags: i32) -> i32 fails { std.os.Errno } = "open";
+    fn close(fd: i32) -> i32 fails { std.os.Errno } = "close";
+    fn mmap(addr: u64, len: u64, prot: i32, flags: i32, fd: i32, offset: i64) -> i64 fails { std.os.Errno } = "mmap";
+    fn munmap(addr: u64, len: u64) -> i32 fails { std.os.Errno } = "munmap";
+    // A shareable layer cannot hold `std.Unsafe`, so bytes move through libc.
+    fn copy_out(@ptr mut dest: [u8], src: u64, n: u64) -> u64 = "memcpy";
+    fn copy_in(dest: u64, @ptr src: [u8], n: u64) -> u64 = "memcpy";
+}
+
+pub layer Os.Live: Os needs { Raw } {
+    fn open(key: Key, path: std.ffi.CStr, flags: i32) -> i32 fails { std.os.Errno } {
+        Raw.open(path, flags)?
+    }
+    fn close(key: Key, fd: i32) -> i32 {
+        try { let _ = Raw.close(fd)?; 0 } catch { std.os.Errno { code } => code }
+    }
+    fn map_anon(key: Key, len: u64) -> u64 fails { std.os.Errno } {
+        Raw.mmap(0, len, PROT_READ + PROT_WRITE, MAP_PRIVATE + MAP_ANONYMOUS, -1, 0)?.to_u64()
+    }
+    fn map_fd(key: Key, fd: i32, len: u64) -> u64 fails { std.os.Errno } {
+        Raw.mmap(0, len, PROT_READ + PROT_WRITE, MAP_SHARED, fd, 0)?.to_u64()
+    }
+    fn unmap(key: Key, addr: u64, len: u64) -> i32 {
+        try { let _ = Raw.munmap(addr, len)?; 0 } catch { std.os.Errno { code } => code }
+    }
+    fn read(key: Key, addr: u64, mut out: [u8]) { let _ = Raw.copy_out(mut out, addr, out.len()) }
+    fn write(key: Key, addr: u64, data: [u8]) { let _ = Raw.copy_in(addr, data, data.len()) }
+}

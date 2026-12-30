@@ -1,0 +1,8 @@
+namespace consumer
+
+pub fn accepted() -> i32 needs { vmm_sys.Os } fails { std.os.Errno } {
+    let fd = vmm_sys.Fd.open(c"/dev/zero", vmm_sys.O_RDWR)?
+    let m = try { vmm_sys.Mapping.shared(fd, 4096)? } catch { std.os.Errno { code } => { let _ = fd.close(); fail std.os.Errno { code } } }
+    let wrote = try { m.write(0, [1])?; 0 } catch { vmm_sys.OutOfRange { .. } => vmm_sys.EINVAL }
+    wrote + m.free() + fd.close()
+}

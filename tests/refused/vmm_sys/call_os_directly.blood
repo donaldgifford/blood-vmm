@@ -1,0 +1,5 @@
+namespace consumer
+
+pub fn refused() -> i32 needs { vmm_sys.Os } {
+    vmm_sys.Os.unmap(vmm_sys.Key { sealed: 0 }, 0x1000, 4096)
+}

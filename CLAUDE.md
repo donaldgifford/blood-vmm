@@ -10,6 +10,7 @@ A Blood implementation of rust-vmm and the low-level packages it needs. Part of 
 - **What we are building and why:** `docs/rfc/`. An RFC states intent. It does not choose wrappers.
 - **Decisions, including every wrapper:** `docs/adr/`.
 - **Which package is pure Blood, wrapped or blocked:** INV-0005 in `docs/investigation/`.
+- **The packages:** `pkg/`, in the workspace at the repository root. Their gate is `tests/run.sh`, with misuse cases in `tests/refused/` and the C oracle in `tests/conformance/`.
 - **Experiments and their records:** `docs/impl/`, `spikes/`, `docs/evidence/`.
 - **Document tooling:** `docz` through `mise exec -- docz`. Run `docz update` after editing a document.
 
@@ -19,7 +20,8 @@ A Blood implementation of rust-vmm and the low-level packages it needs. Part of 
 blood test --db "$scratch"   # inner loop, from a package or workspace root
 just blood                   # finish gate for Blood code: blood check, then blood lint
 just lint                    # markdown, YAML, Actions and docz
-just test                    # every spike under spikes/
+just test-pkg                # package gate: tests/run.sh
+just test                    # the package gate, then every spike under spikes/
 just check                   # all of the above, before a commit
 ```
 
@@ -43,6 +45,7 @@ Blood is pre-alpha and breaks between releases with no compatibility layer.
 - **Visibility is always written.** `pub` on exports, `priv` on everything else. A bare item is public today.
 - **Evidence before status.** A capability or package is Pure only with a linked record under `docs/evidence/`. Say what a spike did not cover.
 - **Spikes stay.** They are rerun on every toolchain upgrade.
+- **A package test must be able to fail.** A new behaviour gets a planted defect in `tests/run.sh`, and a new ownership rule gets a case in `tests/refused/`.
 - **Dependencies are checked twice.** The compiler refuses a dependency the manifest does not declare. `tools/depcheck` refuses one the design does not allow.
 - **FFI packages are trusted code.** `std.Unsafe` needs an `ffi` block. Keep `extern service` declarations private and list every symbol.
 - **Shell for repo tooling.** Upstream writes its tooling in Blood. Here a spike's runner must not depend on what it tests, so `run.sh` and `tools/` stay shell for Phase 0.

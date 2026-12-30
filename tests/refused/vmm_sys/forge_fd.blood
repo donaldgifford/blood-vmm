@@ -1,0 +1,6 @@
+namespace consumer
+
+pub fn refused() -> i32 needs { vmm_sys.Os } {
+    let fd = vmm_sys.Fd { raw: 3 }
+    fd.close()
+}

@@ -1,0 +1,191 @@
+namespace kvm_bindings.x86_64
+
+// A hand-written subset of the Linux x86_64 KVM UAPI: the requests, layouts,
+// capability IDs and exit reasons the first guest needs. Data only. The C
+// oracle in tests/conformance/kvm_abi compares every item here with the
+// kernel headers. DESIGN-0002 replaces this file with generated output
+// before the subset grows.
+
+/// The API version this subset is written for. `KVM_GET_API_VERSION`
+/// returns it on every kernel since 2.6.22.
+pub const KVM_API_VERSION: i32 = 12
+
+// Requests.
+pub const KVM_GET_API_VERSION: u64 = 0xAE00
+pub const KVM_CREATE_VM: u64 = 0xAE01
+pub const KVM_CHECK_EXTENSION: u64 = 0xAE03
+pub const KVM_GET_VCPU_MMAP_SIZE: u64 = 0xAE04
+pub const KVM_CREATE_VCPU: u64 = 0xAE41
+pub const KVM_SET_USER_MEMORY_REGION: u64 = 0x4020AE46
+pub const KVM_SET_TSS_ADDR: u64 = 0xAE47
+pub const KVM_SET_IDENTITY_MAP_ADDR: u64 = 0x4008AE48
+pub const KVM_RUN: u64 = 0xAE80
+pub const KVM_GET_REGS: u64 = 0x8090AE81
+pub const KVM_SET_REGS: u64 = 0x4090AE82
+pub const KVM_GET_SREGS: u64 = 0x8138AE83
+pub const KVM_SET_SREGS: u64 = 0x4138AE84
+pub const KVM_SET_SIGNAL_MASK: u64 = 0x4004AE8B
+
+// Capability IDs, for `KVM_CHECK_EXTENSION`.
+pub const KVM_CAP_USER_MEMORY: u64 = 3
+pub const KVM_CAP_NR_VCPUS: u64 = 9
+pub const KVM_CAP_IMMEDIATE_EXIT: u64 = 136
+
+// Exit reasons, in `Run.exit_reason`.
+pub const KVM_EXIT_UNKNOWN: u32 = 0
+pub const KVM_EXIT_IO: u32 = 2
+pub const KVM_EXIT_HLT: u32 = 5
+pub const KVM_EXIT_MMIO: u32 = 6
+pub const KVM_EXIT_SHUTDOWN: u32 = 8
+pub const KVM_EXIT_FAIL_ENTRY: u32 = 9
+pub const KVM_EXIT_INTR: u32 = 10
+pub const KVM_EXIT_INTERNAL_ERROR: u32 = 17
+
+// Directions, in `ExitIo.direction`.
+pub const KVM_EXIT_IO_IN: u8 = 0
+pub const KVM_EXIT_IO_OUT: u8 = 1
+
+@repr(C) @derive(Copy)
+pub struct MemoryRegion {
+    pub slot: u32
+    pub flags: u32
+    pub guest_phys_addr: u64
+    pub memory_size: u64
+    pub userspace_addr: u64
+}
+
+@repr(C) @derive(Copy)
+pub struct Regs {
+    pub rax: u64
+    pub rbx: u64
+    pub rcx: u64
+    pub rdx: u64
+    pub rsi: u64
+    pub rdi: u64
+    pub rsp: u64
+    pub rbp: u64
+    pub r8: u64
+    pub r9: u64
+    pub r10: u64
+    pub r11: u64
+    pub r12: u64
+    pub r13: u64
+    pub r14: u64
+    pub r15: u64
+    pub rip: u64
+    pub rflags: u64
+}
+
+@repr(C) @derive(Copy)
+pub struct Segment {
+    pub base: u64
+    pub limit: u32
+    pub selector: u16
+    pub kind: u8
+    pub present: u8
+    pub dpl: u8
+    pub db: u8
+    pub s: u8
+    pub l: u8
+    pub g: u8
+    pub avl: u8
+    pub unusable: u8
+    pub padding: u8
+}
+
+@repr(C) @derive(Copy)
+pub struct DescriptorTable {
+    pub base: u64
+    pub limit: u16
+    pub padding: [u16; 3]
+}
+
+@repr(C) @derive(Copy)
+pub struct Sregs {
+    pub cs: Segment
+    pub ds: Segment
+    pub es: Segment
+    pub fs: Segment
+    pub gs: Segment
+    pub ss: Segment
+    pub tr: Segment
+    pub ldt: Segment
+    pub gdt: DescriptorTable
+    pub idt: DescriptorTable
+    pub cr0: u64
+    pub cr2: u64
+    pub cr3: u64
+    pub cr4: u64
+    pub cr8: u64
+    pub efer: u64
+    pub apic_base: u64
+    pub interrupt_bitmap: [u64; 4]
+}
+
+@repr(C) @derive(Copy)
+pub struct ExitIo {
+    pub direction: u8
+    pub size: u8
+    pub port: u16
+    pub count: u32
+    pub data_offset: u64
+}
+
+@repr(C) @derive(Copy)
+pub struct ExitMmio {
+    pub phys_addr: u64
+    pub data: [u8; 8]
+    pub len: u32
+    pub is_write: u8
+}
+
+/// The exit union. Only the two arms the first guest needs are named.
+@repr(C, union) @derive(Copy)
+pub struct Exit {
+    pub io: ExitIo
+    pub mmio: ExitMmio
+    pub padding: [u8; 256]
+}
+
+@repr(C) @derive(Copy)
+pub struct Run {
+    pub request_interrupt_window: u8
+    pub immediate_exit: u8
+    pub padding1: [u8; 6]
+    pub exit_reason: u32
+    pub ready_for_interrupt_injection: u8
+    pub if_flag: u8
+    pub flags: u16
+    pub cr8: u64
+    pub apic_base: u64
+    pub exit: Exit
+    pub kvm_valid_regs: u64
+    pub kvm_dirty_regs: u64
+    pub sync: [u8; 2048]
+}
+
+/// `struct kvm_signal_mask` followed by the kernel's eight-byte signal set.
+/// In C the set is a flexible array member, so `sizeof` there is 4.
+@repr(C) @derive(Copy)
+pub struct SignalMask {
+    pub len: u32
+    pub sigset: [u8; 8]
+}
+
+pub fn Segment.zero() -> Segment {
+    Segment { base: 0, limit: 0, selector: 0, kind: 0, present: 0, dpl: 0, db: 0, s: 0, l: 0, g: 0, avl: 0, unusable: 0, padding: 0 }
+}
+
+pub fn Regs.zero() -> Regs {
+    Regs { rax: 0, rbx: 0, rcx: 0, rdx: 0, rsi: 0, rdi: 0, rsp: 0, rbp: 0, r8: 0, r9: 0, r10: 0, r11: 0, r12: 0, r13: 0, r14: 0, r15: 0, rip: 0, rflags: 0 }
+}
+
+pub fn Sregs.zero() -> Sregs {
+    let seg = Segment.zero()
+    let table = DescriptorTable { base: 0, limit: 0, padding: [0; 3] }
+    Sregs { cs: seg, ds: seg, es: seg, fs: seg, gs: seg, ss: seg, tr: seg, ldt: seg, gdt: table, idt: table, cr0: 0, cr2: 0, cr3: 0, cr4: 0, cr8: 0, efer: 0, apic_base: 0, interrupt_bitmap: [0; 4] }
+}
+
+pub fn Run.zero() -> Run {
+    Run { request_interrupt_window: 0, immediate_exit: 0, padding1: [0; 6], exit_reason: 0, ready_for_interrupt_injection: 0, if_flag: 0, flags: 0, cr8: 0, apic_base: 0, exit: Exit { padding: [0; 256] }, kvm_valid_regs: 0, kvm_dirty_regs: 0, sync: [0; 2048] }
+}

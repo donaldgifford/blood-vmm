@@ -1,0 +1,9 @@
+Package {
+    name: "kvm_abi"
+    version: "0.1.0"
+    deps: [Dep { name: "kvm_bindings" }]
+    ffi: Ffi {
+        symbols: ["abi_*"]
+        linux: Link { c_sources: ["oracle.c"] }
+    }
+}

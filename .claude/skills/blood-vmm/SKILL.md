@@ -61,6 +61,9 @@ Borrowing across packages, all from `spikes/p04b`:
 - A layer with linear state cannot be provided directly inside a `fork` block (`worker_violation`). Put the `provide` in a function the `fork` calls.
 - A layer for a `shareable service` cannot need `std.Unsafe`. Move bytes with a `memcpy` binding in its `extern service`.
 - A workspace member must be a real directory inside the workspace. `../other` and symlinks are refused. Spikes that share code share a workspace.
+- `?` cannot leave a live linear value behind (`linear_not_consumed`). Catch the failure with `try`, release the value, then `fail` again. For several fallible steps on one owner, put them in a helper that borrows it.
+- A C structure that ends in a flexible array member, such as `kvm_signal_mask`, has a C `sizeof` of its header only. Compare the Blood layout with the header size plus the tail.
+- A buffer for a `mut out: [u8]` parameter is a `Vec<u8>` passed as `mut buf[0..n]`. A `[u8]` binding cannot be passed as `mut`.
 - A linear value must be consumed on every path, including a failed `assert`. Put the scenario in a helper with `defer` and assert on what it returns.
 - `try expr` wraps one failure type. With two, use `try { expr? } catch { A { .. } => .., B { .. } => .. }`.
 - A workspace member's `package.blood` may not set `toolchain`. It belongs in `workspace.blood`.

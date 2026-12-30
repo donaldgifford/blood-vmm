@@ -8,7 +8,7 @@ issues, propose changes, and submit pull requests.
 ```bash
 mise install                      # toolchain pinned in mise.toml
 just lint                         # markdown, YAML, workflows and docz
-just test                         # Phase 0 spikes; needs the Blood toolchain
+just test                         # packages and Phase 0 spikes; needs the Blood toolchain
 ```
 
 `just --list` enumerates every recipe.
@@ -36,7 +36,7 @@ git clone https://github.com/donaldgifford/blood-vmm.git
 cd blood-vmm
 mise install
 just lint    # runs linters
-just test    # runs the spikes
+just test    # runs the package gate and the spikes
 ```
 
 ## Making Changes

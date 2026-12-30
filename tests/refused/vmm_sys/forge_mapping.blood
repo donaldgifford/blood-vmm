@@ -1,0 +1,6 @@
+namespace consumer
+
+pub fn refused() -> i32 needs { vmm_sys.Os } {
+    let m = vmm_sys.Mapping { span: vmm_sys.Span { addr: 4096, len: 4096, seal: std.sync.Atomic.new(0u8) } }
+    m.free()
+}
