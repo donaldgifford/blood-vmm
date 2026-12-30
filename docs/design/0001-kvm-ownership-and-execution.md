@@ -31,6 +31,11 @@ created: 2026-12-24
 - [Testing Strategy](#testing-strategy)
 - [Migration / Rollout Plan](#migration--rollout-plan)
 - [Open Questions](#open-questions)
+  - [1. Which machine state is shared behind a mutex](#1-which-machine-state-is-shared-behind-a-mutex)
+  - [2. Whether the sealed span holds up under guest memory access from a vCPU thread](#2-whether-the-sealed-span-holds-up-under-guest-memory-access-from-a-vcpu-thread)
+  - [3. Whether a worker stays on one native thread while it blocks in KVM_RUN](#3-whether-a-worker-stays-on-one-native-thread-while-it-blocks-in-kvm_run)
+  - [4. Which stop path is primary](#4-which-stop-path-is-primary)
+  - [5. Which host operations need a wrapper](#5-which-host-operations-need-a-wrapper)
 - [References](#references)
 <!-- markdownlint-restore -->
 <!--toc:end-->
@@ -169,13 +174,23 @@ After a successful run, inspect the discriminator before the union. On syscall f
 | EINTR | Inspect the stop flag. Retry only when execution remains requested |
 | Unknown reason | Return the numeric reason without interpreting unknown union fields |
 
-I/O and MMIO complete on re-entry. After responding, enter `KVM_RUN` again before reporting consistent state. When stopping with pending work, use the documented pending-signal or immediate-exit completion path. If completion cannot be established, fail the run and discard the VM. Never claim a resumable state.
+I/O and MMIO complete on re-entry. After responding, enter `KVM_RUN` again before reporting consistent state. When stopping with pending work, enter `KVM_RUN` once more with the stop signal pending. KVM completes the pending work and then returns `EINTR`, as [P08](../evidence/p08.md) observed for a port output. If completion cannot be established, fail the run and discard the VM. Never claim a resumable state.
 
 ### Thread and stop protocol
 
 Create and run the vCPU on the same native worker. KVM recommends this for performance and it simplifies ownership. CPU pinning is optional. A task scheduler must demonstrate stable native thread identity and progress while another worker blocks.
 
-Publish a stop request with synchronization, then target the worker with a tested signal. [P08](../evidence/p08.md) showed one path is safe in Blood: the signal stays blocked in every thread and `KVM_SET_SIGNAL_MASK` unblocks it only inside `KVM_RUN`, which returns `EINTR` without running a handler. On that path a signal sent before entry is still pending at entry. `immediate_exit` is sampled on entry and cannot by itself wake a running guest. Guard the entry race, clear stale flags before reuse and test early, in-run and repeated notifications. If a handler runs, it must not allocate, lock or log. A watchdog outside the VM process enforces a deadline.
+The stop path is the one [ADR-0002](../adr/0002-stop-a-running-vcpu-with-a-blocked-signal-and-the-kvm-signal.md) decides. No handler is installed.
+
+1. The embedding program blocks the stop signal before any thread starts, so every thread inherits the block.
+2. Each vCPU sets the KVM signal mask when it is configured. The signal is then deliverable only inside `KVM_RUN`.
+3. To stop, the controller sets an atomic stop flag and then sends the signal to the worker's thread.
+4. When `KVM_RUN` returns `EINTR` the worker reads the flag. If it is set the worker stops. If not, it enters again.
+5. The worker takes the pending signal after it stops, and before it publishes its thread ID for the next run.
+
+A signal sent before entry is still pending at entry, so there is no entry race to guard. `immediate_exit` is not part of this path. It is sampled on entry and cannot by itself wake a running guest. A watchdog outside the VM process enforces a deadline.
+
+The startup duty in step 1 cannot be checked by the library for threads it did not start. If a thread exists before the block, a stop sent to it kills the process.
 
 ### Teardown
 
@@ -210,7 +225,7 @@ Nothing exists yet, so every interface here is new. Names describe behavior. The
 | Machine, StopHandle, the exit dispatcher | `machine` |
 | x86_64 register and CPU setup | A module inside `machine`, so another architecture or host can be added beside it |
 
-`kvm` produces typed exits and exposes a narrow handle for the immediate-exit flag. `machine` runs the vCPU loop, routes exits to the bus and owns the worker a stop request targets.
+`kvm` produces typed exits, sets each vCPU's signal mask and exports the calls that block, send and take the stop signal. `machine` runs the vCPU loop, routes exits to the bus and owns the worker a stop request targets.
 
 Use linear resources where the compiler can enforce consumption. Test early returns and partial creation. Where the type system cannot encode a relationship, keep constructors private and enforce state transitions in the owner. Never permit copying an owning descriptor through a public integer conversion. Since Blood 0.0.22 another package cannot read, write or build through a `priv` field. No public operation may accept a raw descriptor number in any case.
 
@@ -264,11 +279,44 @@ There is nothing to migrate. Capabilities arrive in this order, each behind its 
 <!--docz:open-questions:start-->
 ## Open Questions
 
-- A layer's operations cannot change plain layer state. Which machine state needs a `Shared<Mutex<T>>`, and does that cost anything on the exit path?
-- Does the sealed span hold up once windows read and write bytes from a vCPU thread? P04b only translated addresses from a pool task.
-- Can Blood keep a worker on one native thread while it blocks in `KVM_RUN`?
-- Which stop path is primary? The KVM API documents two. A handler can set `immediate_exit`. Or a signal can stay blocked in the thread and be unblocked only during `KVM_RUN` with `KVM_SET_SIGNAL_MASK`, which returns `EINTR` without delivering the signal. [P08](../evidence/p08.md) proved the second in Blood and did not try the first, which needs state a handler can reach and Blood has no mutable globals. The kernel documentation notes the mask path scales worse with many vCPUs. [ADR-0002](../adr/0002-stop-a-running-vcpu-with-a-blocked-signal-and-the-kvm-signal.md) proposes the mask path and is not yet accepted.
-- Which host operations need a wrapper? INV-0005 tracks the answer per capability.
+Each question has lettered options. A recommendation is marked where the evidence supports one. Questions 4 and 5 are resolved.
+
+### 1. Which machine state is shared behind a mutex
+
+A layer's operations cannot change plain layer state. Does a `Shared<Mutex<T>>` cost anything on the exit path?
+
+- a. Only state that a second thread touches goes behind a mutex. Everything else stays in owners whose operations take a view.
+- b. All mutable machine state goes behind one `Shared<Mutex<T>>`.
+- c. Measure a mutex on the exit path first, then choose.
+
+### 2. Whether the sealed span holds up under guest memory access from a vCPU thread
+
+P04b translated addresses from a pool task. [P11](../evidence/p11.md) loaded guest code through the mapping on a worker. Neither read or wrote through a window while a guest ran.
+
+- a. Keep the sealed span and test it in `vm_memory` with reads and writes from a vCPU worker. *(recommendation)*
+- b. Fall back to variant B of [ADR-0001](../adr/0001-tie-guest-ram-to-kvm-slots-with-borrowed-pins-inside-a-machine.md), where the VM owns the RAM and lends views.
+
+### 3. Whether a worker stays on one native thread while it blocks in `KVM_RUN`
+
+[P08](../evidence/p08.md) saw no worker change threads in 2,004 trials on the task pool. Nothing in Blood promises it.
+
+- a. Use the task pool and compare the thread ID before each entry, failing the run if it changed.
+- b. Give each vCPU a dedicated native thread through FFI.
+- c. Ask upstream Blood for a task that is pinned to its thread.
+
+### 4. Which stop path is primary
+
+> **Resolved 2026-12-30: (a)** by [ADR-0002](../adr/0002-stop-a-running-vcpu-with-a-blocked-signal-and-the-kvm-signal.md). P08 and P11 proved the mask path in Blood. The handler path was not tried.
+
+- a. A signal that stays blocked in every thread and is unblocked only inside `KVM_RUN` by `KVM_SET_SIGNAL_MASK`.
+- b. A signal handler that sets `immediate_exit`. It needs state a handler can reach, and Blood has no mutable globals.
+
+### 5. Which host operations need a wrapper
+
+> **Resolved 2026-12-30: (a)**. The answer is kept per capability, not in this design.
+
+- a. Track each capability in [INV-0005](../investigation/0005-classify-each-package-as-pure-blood-or-wrapped.md) and decide each wrapper in its own ADR.
+- b. Decide the wrappers in this design.
 
 <!--docz:open-questions:end-->
 

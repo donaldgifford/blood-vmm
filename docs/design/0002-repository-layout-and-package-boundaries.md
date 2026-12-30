@@ -28,6 +28,10 @@ created: 2026-12-24
 - [Testing Strategy](#testing-strategy)
 - [Migration / Rollout Plan](#migration--rollout-plan)
 - [Open Questions](#open-questions)
+  - [1. Whether package visibility can restrict the slot call to trusted consumers](#1-whether-package-visibility-can-restrict-the-slot-call-to-trusted-consumers)
+  - [2. What language the binding generator is written in](#2-what-language-the-binding-generator-is-written-in)
+  - [3. Where a wrapper lives and how a Rust wrapper is built](#3-where-a-wrapper-lives-and-how-a-rust-wrapper-is-built)
+  - [4. When a package moves to its own repository](#4-when-a-package-moves-to-its-own-repository)
 - [References](#references)
 <!-- markdownlint-restore -->
 <!--toc:end-->
@@ -223,10 +227,33 @@ Record the pinned compiler, host boundary and memory model as separate ADRs when
 <!--docz:open-questions:start-->
 ## Open Questions
 
-- Can package visibility restrict the slot call to trusted consumers?
-- What language is the binding generator written in, given that it must evaluate C macros?
-- Is `native/` inside the package the right home for a wrapper, and how is a Rust wrapper built from a Blood workspace?
-- When does a package move to its own repository?
+Each question has lettered options. A recommendation is marked where the evidence supports one.
+
+### 1. Whether package visibility can restrict the slot call to trusted consumers
+
+- a. Do not restrict it. A pin borrows the RAM, so the call is safe for any caller, as [ADR-0001](../adr/0001-tie-guest-ram-to-kvm-slots-with-borrowed-pins-inside-a-machine.md) decides. *(recommendation)*
+- b. Wait for a visibility level in Blood that names the packages allowed to call.
+
+### 2. What language the binding generator is written in
+
+It must evaluate C macros.
+
+- a. A C program built with the host compiler that prints Blood declarations.
+- b. Blood, with the macro values taken from a small C helper.
+- c. Shell around the C preprocessor.
+
+### 3. Where a wrapper lives and how a Rust wrapper is built
+
+- a. In `native/` inside the package that needs it, built through the package's `ffi` block.
+- b. In one top-level directory for all wrappers, built before the Blood workspace.
+
+A Rust wrapper has no build path from a Blood workspace yet under either option.
+
+### 4. When a package moves to its own repository
+
+- a. When something outside this repository depends on it.
+- b. At its first stable release.
+- c. Never. The packages stay in one repository.
 
 <!--docz:open-questions:end-->
 
