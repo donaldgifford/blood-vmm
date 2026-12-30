@@ -23,4 +23,4 @@ yq = "4.48.1"
 # renovate: datasource=github-releases depName=jqlang/jq
 jq = "latest"
 # renovate: datasource=github-releases depName=donaldgifford/docz
-"github:donaldgifford/docz" = "2.8.1"
+"github:donaldgifford/docz" = "2.10.0"
