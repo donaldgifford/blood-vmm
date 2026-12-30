@@ -22,6 +22,8 @@ decision: "Both packages are pure Blood. machine can be built on them, with the 
 reviewer: pending
 ```
 
+> **Corrected by [PKG-03](pkg-03.md).** At this revision a vCPU did not borrow its VM, so a VM could be closed while a vCPU was open and the kernel still held its slots. PKG-03 fixed that. The finding below that the function running a vCPU holds it is superseded: the machine runs it inside one operation.
+
 ## What was built
 
 - **`kvm`** has five owners, each linear: `Kvm`, `Vm`, `Pin`, `Vcpu` and `Reply`. Descriptors are `vmm_sys.Fd` values. KVM and signal calls go through one keyed service with a live layer and a fake layer. Its only FFI symbols are `ioctl` and five signal and thread calls.

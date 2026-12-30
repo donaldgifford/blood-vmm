@@ -11,13 +11,14 @@ such as libc. Where Blood cannot yet express an operation, a Rust or C
 wrapper is recorded in an ADR and tracked in the
 [package tracker](docs/investigation/0005-classify-each-package-as-pure-blood-or-wrapped.md).
 C probes are independent verification tools.
-The first integration example will exercise the public packages with a
-guest that writes `B` to port `0xe9` and halts.
+The first integration example, `examples/hello_guest`, uses the public
+packages to run a guest that writes `B` to port `0xe9` and halts.
 
 There is no runnable VMM yet. The feasibility experiments for a single-vCPU
-guest pass, and the first four packages, `vmm_sys`, `kvm_bindings`, `kvm` and
-`vm_memory`, are in [`pkg/`](pkg/README.md). Run the package gate and the experiments with
-`just test`.
+guest pass, and the Phase 1 packages are in [`pkg/`](pkg/README.md): `vmm_sys`,
+`kvm_bindings`, `kvm`, `vm_memory`, `vm_device` and `machine`. A guest that uses
+them is in [`examples/hello_guest`](examples/hello_guest/main.blood). Run the
+package gate and the experiments with `just test`.
 Start with the [setup investigation](docs/investigation/0001-prepare-blood-vmm-for-phase-0.md)
 and the [architecture and implementation plans](docs/index.md).
 

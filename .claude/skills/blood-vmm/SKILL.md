@@ -61,7 +61,12 @@ Borrowing across packages, all from `spikes/p04b`:
 - A layer with linear state cannot be provided directly inside a `fork` block (`worker_violation`). Put the `provide` in a function the `fork` calls.
 - A layer for a `shareable service` cannot need `std.Unsafe`. Move bytes with a `memcpy` binding in its `extern service`.
 - A workspace member must be a real directory inside the workspace. `../other` and symlinks are refused. Spikes that share code share a workspace.
-- A layer operation cannot take a `mut` borrow of layer state, so a layer cannot run a vCPU it holds. `Vcpu.run` needs `mut` to keep a second run out while a reply is owed. Keep the vCPU as a local of the worker function. A layer operation can return a linear value, such as a new vCPU.
+- A layer operation cannot take a `mut` borrow of layer state, so a layer cannot run a vCPU it holds. `Vcpu.run` needs `mut` to keep a second run out while a reply is owed.
+- A layer operation cannot return a value that borrows layer state (`view_escapes`). A vCPU borrows its VM, so a layer cannot hand one out. Create, run and close it in a function the layer operation calls, with the layer state passed in as plain parameters.
+- Tie an owner to whatever the kernel keeps alive behind it, not to the descriptor alone. A VM and its slots live while any vCPU descriptor is open. `tests/conformance/kvm_lifetime/` shows a guest reading freed RAM when that is ignored.
+- A layer parameter with interior mutability, such as a struct holding an `Atomic`, must be a parameter of the enclosing function, not a local (`layer_captures_borrow`).
+- A layer's `let` and `defer` each take one direct call with no nested arguments. Wrap anything else in a helper (`unsupported construct: layer_step`). A layer's state name must differ from every operation name.
+- A private function of another package is reported as `unbound_name`, not as a privacy violation.
 - A value that borrows another cannot be moved into the same call as the value it borrows (`live_view`). End the borrower in one call, then release the lender.
 - A `priv` layer is private to its file, not its package. Put a test-only layer in the test file that provides it.
 - `Vec.insert` can fail, which would lose a linear element. Use `push`.
