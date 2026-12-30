@@ -1,0 +1,246 @@
+namespace vmm_sys
+
+priv const PAGE: u64 = 4096
+
+/// Nothing is left and nothing was released twice.
+priv fn clean() -> bool needs { Audit } {
+    Audit.open_fds() == 0 && Audit.live_maps() == 0 && Audit.bad_releases() == 0
+}
+
+/// Writes at the first and last bytes of `len` and across the middle, then
+/// reads each back.
+priv fn ends_hold(m: Mapping, len: u64) -> bool needs { Os } fails { OutOfRange } {
+    m.write(0, [0x11, 0x22])?
+    m.write(len - 2, [0xAA, 0xBB])?
+    m.write(len / 2 - 1, [0x5A, 0xA5])?
+    let out: Vec<u8> = [0, 0]
+    m.read(0, mut out[0..2])?
+    if out[0] != 0x11 || out[1] != 0x22 { return false }
+    m.read(len - 2, mut out[0..2])?
+    if out[0] != 0xAA || out[1] != 0xBB { return false }
+    m.read(len / 2 - 1, mut out[0..2])?
+    out[0] == 0x5A && out[1] == 0xA5
+}
+
+priv fn starts_zero(m: Mapping) -> bool needs { Os } fails { OutOfRange } {
+    let out: Vec<u8> = [9, 9, 9, 9]
+    m.read(0, mut out[0..4])?
+    out[0] == 0 && out[1] == 0 && out[2] == 0 && out[3] == 0
+}
+
+// ─── Against the fake host ──────────────────────────────────────────
+
+test "fake: a descriptor is opened once and closed once" {
+    provide { Ledger.Memory } {
+        provide { Os.Fake } {
+            let fd = Fd.open(c"/dev/null", O_RDWR)?
+            assert Audit.open_fds() == 1
+            assert fd.raw() == 101
+            assert fd.close() == 0
+            assert Audit.trace() == "open:101 close:101"
+            assert clean()
+        }
+    }
+}
+
+test "fake: an adopted descriptor closes like an opened one" {
+    provide { Ledger.Memory } {
+        provide { Os.Fake } {
+            let raw = Ledger.next_fd()
+            Ledger.fd_opened(raw)
+            let fd = Fd.adopt(raw)
+            assert fd.close() == 0
+            assert clean()
+        }
+    }
+}
+
+test "fake: a failed open leaves nothing behind" {
+    provide { Ledger.Memory } {
+        provide { Os.Fake } {
+            Audit.fail_at(AT_OPEN, 1, ENOENT)
+            let code = try { let fd = Fd.open(c"/missing", O_RDONLY)?; fd.close() } catch { std.os.Errno { code } => code }
+            assert code == ENOENT
+            assert Audit.faults_fired() == 1
+            assert clean()
+        }
+    }
+}
+
+test "fake: a failed close is reported and the number is still released" {
+    provide { Ledger.Memory } {
+        provide { Os.Fake } {
+            let fd = Fd.open(c"/dev/null", O_RDWR)?
+            Audit.fail_at(AT_CLOSE, 1, EIO)
+            assert fd.close() == EIO
+            assert Audit.trace() == "open:101 FAILED_close:101"
+            assert clean()
+        }
+    }
+}
+
+test "fake: a mapping is mapped once and unmapped once" {
+    provide { Ledger.Memory } {
+        provide { Os.Fake } {
+            let m = Mapping.anonymous(2 * PAGE)?
+            assert Audit.live_maps() == 1
+            assert m.len() == 2 * PAGE
+            assert m.span().len() == 2 * PAGE
+            assert m.free() == 0
+            assert Audit.trace() == "map:8192 unmap:8192"
+            assert clean()
+        }
+    }
+}
+
+test "fake: a zero length is refused before the host is asked" {
+    provide { Ledger.Memory } {
+        provide { Os.Fake } {
+            let code = try { let m = Mapping.anonymous(0)?; m.free() } catch { std.os.Errno { code } => code }
+            assert code == EINVAL
+            let fd = Fd.open(c"/dev/zero", O_RDWR)?
+            let shared = try { let m = Mapping.shared(fd, 0)?; m.free() } catch { std.os.Errno { code } => code }
+            assert shared == EINVAL
+            assert fd.close() == 0
+            assert Audit.trace() == "open:101 close:101"
+            assert clean()
+        }
+    }
+}
+
+test "fake: bytes written are read back, and a range past the end is refused" {
+    provide { Ledger.Memory } {
+        provide { Os.Fake } {
+            let m = Mapping.anonymous(PAGE)?
+            let ok = try { ends_hold(m, PAGE)? } catch { OutOfRange { .. } => false }
+            let past = try { m.write(PAGE - 1, [1, 2])?; 0u64 } catch { OutOfRange { at } => at }
+            let out: Vec<u8> = [0, 0]
+            let beyond = try { m.read(PAGE + 1, mut out[0..2])?; 0u64 } catch { OutOfRange { at } => at }
+            let across = try { m.read(PAGE - 1, mut out[0..2])?; 0u64 } catch { OutOfRange { at } => at }
+            // An empty range at the very end is in range.
+            let none: Vec<u8> = []
+            let empty = try { m.write(PAGE, none)?; true } catch { OutOfRange { .. } => false }
+            assert m.free() == 0
+            assert ok && empty
+            assert past == PAGE - 1
+            assert beyond == PAGE + 1
+            assert across == PAGE - 1
+            assert clean()
+        }
+    }
+}
+
+test "fake: a failed mapping leaves nothing behind" {
+    for point in [AT_MAP, AT_MAP_FD] {
+        provide { Ledger.Memory } {
+            provide { Os.Fake } {
+                let fd = Fd.open(c"/dev/zero", O_RDWR)?
+                Audit.fail_at(point, 1, ENOMEM)
+                let code = try {
+                    let m = if point == AT_MAP { Mapping.anonymous(PAGE)? } else { Mapping.shared(fd, PAGE)? }
+                    m.free()
+                } catch { std.os.Errno { code } => code }
+                assert code == ENOMEM
+                assert fd.close() == 0
+                assert Audit.faults_fired() == 1
+                assert clean()
+            }
+        }
+    }
+}
+
+test "fake: a failed unmap is reported and the mapping stays on the ledger" {
+    provide { Ledger.Memory } {
+        provide { Os.Fake } {
+            let m = Mapping.anonymous(PAGE)?
+            Audit.fail_at(AT_UNMAP, 1, EINVAL)
+            assert m.free() == EINVAL
+            assert Audit.live_maps() == 1
+            assert Audit.bad_releases() == 0
+            assert Audit.trace() == "map:4096 FAILED_unmap:4096"
+        }
+    }
+}
+
+test "fake: a shared mapping outlives its descriptor" {
+    provide { Ledger.Memory } {
+        provide { Os.Fake } {
+            let fd = Fd.open(c"/dev/zero", O_RDWR)?
+            let m = try { Mapping.shared(fd, PAGE)? } catch { std.os.Errno { code } => { let _ = fd.close(); fail std.os.Errno { code } } }
+            assert fd.close() == 0
+            let ok = try { ends_hold(m, PAGE)? } catch { OutOfRange { .. } => false }
+            assert m.free() == 0
+            assert ok
+            assert Audit.trace() == "open:101 map_fd:101 close:101 unmap:4096"
+            assert clean()
+        }
+    }
+}
+
+// ─── Against Linux ──────────────────────────────────────────────────
+
+test "linux: a descriptor opens and closes" {
+    provide { Os.Live } {
+        let fd = Fd.open(c"/dev/null", O_RDWR + O_CLOEXEC)?
+        assert fd.raw() > 2
+        assert fd.close() == 0
+    }
+}
+
+test "linux: a missing path fails with ENOENT" {
+    provide { Os.Live } {
+        let code = try { let fd = Fd.open(c"/nonexistent/vmm_sys", O_RDONLY)?; fd.close() } catch { std.os.Errno { code } => code }
+        assert code == ENOENT
+    }
+}
+
+test "linux: closing a number that is not open fails with EBADF" {
+    provide { Os.Live } {
+        assert Fd.adopt(1000000).close() == EBADF
+    }
+}
+
+test "linux: fresh anonymous memory is zero and holds what is written" {
+    provide { Os.Live } {
+        let m = Mapping.anonymous(2 * PAGE)?
+        let zero = try { starts_zero(m)? } catch { OutOfRange { .. } => false }
+        let ok = try { ends_hold(m, 2 * PAGE)? } catch { OutOfRange { .. } => false }
+        assert m.free() == 0
+        assert zero && ok
+    }
+}
+
+test "linux: a mapping too large to grant fails with ENOMEM" {
+    provide { Os.Live } {
+        let code = try { let m = Mapping.anonymous(1u64 << 60)?; m.free() } catch { std.os.Errno { code } => code }
+        assert code == ENOMEM
+    }
+}
+
+test "linux: a shared mapping of a descriptor outlives it" {
+    provide { Os.Live } {
+        let fd = Fd.open(c"/dev/zero", O_RDWR + O_CLOEXEC)?
+        let m = try { Mapping.shared(fd, PAGE)? } catch { std.os.Errno { code } => { let _ = fd.close(); fail std.os.Errno { code } } }
+        assert fd.close() == 0
+        let zero = try { starts_zero(m)? } catch { OutOfRange { .. } => false }
+        let ok = try { ends_hold(m, PAGE)? } catch { OutOfRange { .. } => false }
+        assert m.free() == 0
+        assert zero && ok
+    }
+}
+
+test "linux: a hundred map and unmap cycles reuse the address space" {
+    provide { Os.Live } {
+        let first: u64 = 0
+        let same: u64 = 0
+        for i in 0..100u64 {
+            let m = Mapping.anonymous(16 * PAGE)?
+            let addr = m.span().addr()
+            if i == 0 { first = addr }
+            if addr == first { same = same + 1 }
+            assert m.free() == 0
+        }
+        // A leak would move every later mapping to a new address.
+        assert same == 100
+    }
+}

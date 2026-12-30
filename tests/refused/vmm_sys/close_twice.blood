@@ -1,0 +1,7 @@
+namespace consumer
+
+pub fn refused() -> i32 needs { vmm_sys.Os } fails { std.os.Errno } {
+    let fd = vmm_sys.Fd.open(c"/dev/zero", vmm_sys.O_RDWR)?
+    let first = fd.close()
+    first + fd.close()
+}

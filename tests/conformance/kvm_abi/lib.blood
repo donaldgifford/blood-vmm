@@ -1,0 +1,60 @@
+namespace kvm_abi
+
+// Compares kvm_bindings with the kernel headers through a C oracle. The C
+// is linked into this test package only, never into kvm_bindings.
+
+priv const CONSTANT_COUNT: u32 = 27
+
+/// The named constants, in oracle.c's order.
+priv fn constant(index: u32) -> u64 {
+    let table: [u64; 27] = [
+        kvm_bindings.x86_64.KVM_GET_API_VERSION,
+        kvm_bindings.x86_64.KVM_CREATE_VM,
+        kvm_bindings.x86_64.KVM_CHECK_EXTENSION,
+        kvm_bindings.x86_64.KVM_GET_VCPU_MMAP_SIZE,
+        kvm_bindings.x86_64.KVM_CREATE_VCPU,
+        kvm_bindings.x86_64.KVM_SET_USER_MEMORY_REGION,
+        kvm_bindings.x86_64.KVM_SET_TSS_ADDR,
+        kvm_bindings.x86_64.KVM_SET_IDENTITY_MAP_ADDR,
+        kvm_bindings.x86_64.KVM_RUN,
+        kvm_bindings.x86_64.KVM_GET_REGS,
+        kvm_bindings.x86_64.KVM_SET_REGS,
+        kvm_bindings.x86_64.KVM_GET_SREGS,
+        kvm_bindings.x86_64.KVM_SET_SREGS,
+        kvm_bindings.x86_64.KVM_SET_SIGNAL_MASK,
+        kvm_bindings.x86_64.KVM_CAP_USER_MEMORY,
+        kvm_bindings.x86_64.KVM_CAP_NR_VCPUS,
+        kvm_bindings.x86_64.KVM_CAP_IMMEDIATE_EXIT,
+        kvm_bindings.x86_64.KVM_EXIT_UNKNOWN.to_u64(),
+        kvm_bindings.x86_64.KVM_EXIT_IO.to_u64(),
+        kvm_bindings.x86_64.KVM_EXIT_HLT.to_u64(),
+        kvm_bindings.x86_64.KVM_EXIT_MMIO.to_u64(),
+        kvm_bindings.x86_64.KVM_EXIT_SHUTDOWN.to_u64(),
+        kvm_bindings.x86_64.KVM_EXIT_FAIL_ENTRY.to_u64(),
+        kvm_bindings.x86_64.KVM_EXIT_INTR.to_u64(),
+        kvm_bindings.x86_64.KVM_EXIT_INTERNAL_ERROR.to_u64(),
+        kvm_bindings.x86_64.KVM_EXIT_IO_IN.to_u64(),
+        kvm_bindings.x86_64.KVM_EXIT_IO_OUT.to_u64(),
+    ]
+    table[index.to_u64()]
+}
+
+priv extern service Oracle {
+    fn sizeof(which: u32) -> u64 = "abi_sizeof";
+    fn alignof(which: u32) -> u64 = "abi_alignof";
+    fn constant(index: u32) -> u64 = "abi_constant";
+    fn constant_count() -> u32 = "abi_constant_count";
+    fn signal_mask_sigset_offset() -> u64 = "abi_signal_mask_sigset_offset";
+    fn api_version() -> i32 = "abi_api_version";
+    fn fill_region(mut r: kvm_bindings.x86_64.MemoryRegion) = "abi_fill_region";
+    fn check_region(r: kvm_bindings.x86_64.MemoryRegion) -> i32 = "abi_check_region";
+    fn fill_regs(mut r: kvm_bindings.x86_64.Regs) = "abi_fill_regs";
+    fn check_regs(r: kvm_bindings.x86_64.Regs) -> i32 = "abi_check_regs";
+    fn fill_sregs(mut r: kvm_bindings.x86_64.Sregs) = "abi_fill_sregs";
+    fn check_sregs(r: kvm_bindings.x86_64.Sregs) -> i32 = "abi_check_sregs";
+    fn fill_run_io(mut r: kvm_bindings.x86_64.Run) = "abi_fill_run_io";
+    fn check_run_io(r: kvm_bindings.x86_64.Run) -> i32 = "abi_check_run_io";
+    fn fill_run_mmio(mut r: kvm_bindings.x86_64.Run) = "abi_fill_run_mmio";
+    fn check_run_mmio(r: kvm_bindings.x86_64.Run) -> i32 = "abi_check_run_mmio";
+    fn segment_nonzero_bytes(s: kvm_bindings.x86_64.Segment) -> i32 = "abi_segment_nonzero_bytes";
+}

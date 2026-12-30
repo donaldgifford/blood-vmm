@@ -1,0 +1,14 @@
+# case diagnostic. Each case is a consumer package the compiler must reject.
+# `accepted` is the control: correct use, which must pass the check.
+accepted ok
+call_os_directly privacy_violation
+close_twice use_after_move
+copy_span_out not_copyable
+drop_fd linear_not_consumed
+drop_mapping linear_not_consumed
+forge_fd privacy_violation
+forge_mapping privacy_violation
+free_while_span_borrowed live_view
+question_mark_leaves_mapping linear_not_consumed
+read_raw_field sealed_field_read
+use_after_free use_after_move

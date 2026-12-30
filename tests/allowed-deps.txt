@@ -1,0 +1,23 @@
+# Allowed dependencies between workspace packages, one "from to" pair per
+# line. The first block is the table in DESIGN-0002. tools/depcheck refuses
+# any pair that is not listed here.
+
+kvm kvm_bindings
+kvm vmm_sys
+vm_memory vmm_sys
+machine kvm
+machine vm_memory
+machine vm_device
+machine vmm_sys
+linux_loader vm_memory
+event_manager vmm_sys
+virtio_queue virtio_bindings
+virtio_queue vm_memory
+virtio_device virtio_queue
+virtio_device virtio_bindings
+virtio_device event_manager
+virtio_device vm_memory
+blood_vmm machine
+
+# Test packages.
+kvm_abi kvm_bindings

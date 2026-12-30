@@ -1,0 +1,4 @@
+Workspace {
+    members: ["pkg/vmm_sys", "pkg/kvm_bindings", "tests/conformance/kvm_abi"]
+    toolchain: "0.0.26"
+}

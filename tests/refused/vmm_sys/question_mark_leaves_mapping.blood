@@ -1,0 +1,7 @@
+namespace consumer
+
+pub fn refused() -> i32 needs { vmm_sys.Os } fails { std.os.Errno, vmm_sys.OutOfRange } {
+    let m = vmm_sys.Mapping.anonymous(4096)?
+    m.write(0, [1])?
+    m.free()
+}

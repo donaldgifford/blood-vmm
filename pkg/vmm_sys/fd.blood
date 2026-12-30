@@ -1,0 +1,25 @@
+namespace vmm_sys
+
+/// An owned file descriptor. It must be closed: dropping it does not compile.
+pub linear struct Fd { priv raw: i32 }
+
+/// Opens `path`. Pass a `c"..."` literal.
+pub fn Fd.open(path: std.ffi.CStr, flags: i32) -> Fd needs { Os } fails { std.os.Errno } {
+    Fd { raw: Os.open(key(), path, flags)? }
+}
+
+/// Takes ownership of a descriptor number that a host call returned, such as
+/// an `ioctl` that creates a descriptor. Trusted: the caller promises that
+/// nothing else owns `raw`.
+pub fn Fd.adopt(raw: i32) -> Fd { Fd { raw } }
+
+/// The number, for a host call. It stays owned by the `Fd`.
+pub fn Fd.raw(f: Fd) -> i32 { f.raw }
+
+/// Closes. Returns zero, or the error number when the host refuses. The
+/// owner is consumed either way: Linux releases the number even when `close`
+/// fails, so a second try could close a descriptor someone else now holds.
+pub fn Fd.close(move f: Fd) -> i32 needs { Os } {
+    let Fd { raw } = move f
+    Os.close(key(), raw)
+}

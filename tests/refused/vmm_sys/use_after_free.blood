@@ -1,0 +1,7 @@
+namespace consumer
+
+pub fn refused() -> u64 needs { vmm_sys.Os } fails { std.os.Errno } {
+    let m = vmm_sys.Mapping.anonymous(4096)?
+    let _ = m.free()
+    m.len()
+}

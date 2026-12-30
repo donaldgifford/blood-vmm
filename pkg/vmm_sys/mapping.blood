@@ -1,0 +1,56 @@
+namespace vmm_sys
+
+@derive(Copy, Eq, Show)
+pub struct OutOfRange { pub at: u64 }
+
+/// Where a mapping is. A worker may borrow it. Sealed so it cannot be
+/// copied out of its mapping.
+pub struct Span { priv addr: u64, priv len: u64, priv seal: std.sync.Atomic<u8> }
+
+pub fn Span.addr(s: Span) -> u64 { s.addr }
+
+pub fn Span.len(s: Span) -> u64 { s.len }
+
+/// An owned mapping. It must be freed: dropping it does not compile.
+pub linear struct Mapping { priv span: Span }
+
+priv fn own(addr: u64, len: u64) -> Mapping {
+    Mapping { span: Span { addr, len, seal: std.sync.Atomic.new(0u8) } }
+}
+
+/// Maps `len` bytes of zeroed private memory.
+pub fn Mapping.anonymous(len: u64) -> Mapping needs { Os } fails { std.os.Errno } {
+    if len == 0 { fail std.os.Errno { code: EINVAL } }
+    own(Os.map_anon(key(), len)?, len)
+}
+
+/// Maps `len` bytes of a descriptor, shared. This is the shape of a vCPU
+/// run page. The mapping does not keep the descriptor open.
+pub fn Mapping.shared(fd: Fd, len: u64) -> Mapping needs { Os } fails { std.os.Errno } {
+    if len == 0 { fail std.os.Errno { code: EINVAL } }
+    own(Os.map_fd(key(), fd.raw, len)?, len)
+}
+
+pub fn Mapping.span(m: Mapping) -> view Span { m.span }
+
+pub fn Mapping.len(m: Mapping) -> u64 { m.span.len }
+
+/// Copies `out.len()` bytes out of the mapping, starting at `at`.
+pub fn Mapping.read(m: Mapping, at: u64, mut out: [u8]) needs { Os } fails { OutOfRange } {
+    if at > m.span.len || out.len() > m.span.len - at { fail OutOfRange { at } }
+    Os.read(key(), m.span.addr + at, mut out)
+}
+
+/// Copies `data` into the mapping, starting at `at`.
+pub fn Mapping.write(m: Mapping, at: u64, data: [u8]) needs { Os } fails { OutOfRange } {
+    if at > m.span.len || data.len() > m.span.len - at { fail OutOfRange { at } }
+    Os.write(key(), m.span.addr + at, data)
+}
+
+/// Unmaps. Returns zero, or the error number when the host refuses. The
+/// owner is consumed either way: after a failed unmap nothing more can be
+/// done.
+pub fn Mapping.free(move m: Mapping) -> i32 needs { Os } {
+    let Mapping { span } = move m
+    Os.unmap(key(), span.addr, span.len)
+}
