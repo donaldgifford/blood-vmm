@@ -35,10 +35,13 @@ this project adheres to [Semantic Versioning](https://semver.org/).
 - Record P08 and mark C07, C08 and machine as Pure
 - Record P11 and note its refinements to ADR-0001
 - *(adr)* Propose ADR-0002 for the vCPU stop path
+- *(adr)* Accept ADR-0002 for the vCPU stop path
+- *(design)* Apply ADR-0002 and number the open questions
 
 ### Miscellaneous Tasks
 
 - Repair the just recipes and lint docs in CI
 - Add CLAUDE.md, Blood skills and a Blood check and lint gate
 - Move the toolchain to Blood 0.0.26
+- *(mise)* Bump docz to 2.10.0
 
