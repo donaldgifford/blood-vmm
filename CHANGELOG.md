@@ -22,6 +22,7 @@ this project adheres to [Semantic Versioning](https://semver.org/).
 - *(pkg)* Add vm_device, machine and the guest example
 - *(spikes)* Add P12 for a vCPU that lasts across pause
 - *(machine)* Pause and resume a vCPU through a control value
+- *(pkg)* Add vm_allocator with a board layout example
 
 ### Bug Fixes
 
@@ -52,6 +53,7 @@ this project adheres to [Semantic Versioning](https://semver.org/).
 - Record PKG-03 and close Phase 1
 - Record P12 and propose ADR-0003
 - Accept ADR-0003 and record the worker lifecycle
+- Record vm_allocator as Pure
 
 ### Miscellaneous Tasks
 
