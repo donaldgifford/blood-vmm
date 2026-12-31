@@ -115,7 +115,7 @@ Five capabilities are settled and none needed a wrapper. Both caveats recorded o
 | --- | --- | --- | --- | --- | --- |
 | `vmm_sys` | vmm-sys-util | C02, C04, C05 | P01, P03, P04 | Pure | Built in `pkg/vmm_sys`. [PKG-01](../evidence/pkg-01.md) |
 | `kvm_bindings` | kvm-bindings | C03 | P02 | Pure | Built in `pkg/kvm_bindings`. Hand-written at first, [PKG-01](../evidence/pkg-01.md), and generated from the kernel headers since [PKG-08](../evidence/pkg-08.md) |
-| `kvm` | kvm-ioctls | C02, C03, C05, C06 | P05, P06, P07 | Pure | Built in `pkg/kvm`. [PKG-02](../evidence/pkg-02.md), corrected by [PKG-03](../evidence/pkg-03.md) so that a vCPU borrows its VM |
+| `kvm` | kvm-ioctls | C02, C03, C05, C06 | P05, P06, P07 | Pure | Built in `pkg/kvm`. [PKG-02](../evidence/pkg-02.md), corrected by [PKG-03](../evidence/pkg-03.md) so that a vCPU borrows its VM. The requests a Linux boot needs were added in [PKG-09](../evidence/pkg-09.md) |
 | `vm_memory` | vm-memory | C04, C05. C09 for concurrent access | P03, P04, P09 | Unknown | Built in `pkg/vm_memory` with synchronous access only, which needs C04 and C05. [PKG-02](../evidence/pkg-02.md). The status waits on C09 |
 | `vm_device` | vm-device | None | Its own tests | Pure | Built in `pkg/vm_device`: a bus and a device service. [PKG-03](../evidence/pkg-03.md) |
 | `machine` | none | C05, C07, C08 | P08, P11 | Pure | Built in `pkg/machine` for one vCPU that can be paused, resumed and stopped. [PKG-03](../evidence/pkg-03.md), [PKG-04](../evidence/pkg-04.md) |
