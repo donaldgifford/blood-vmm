@@ -154,7 +154,7 @@ Eight of ten capabilities are Pure and none has needed a wrapper. This document 
 <!--docz:recommendation:start-->
 ## Recommendation
 
-1. Build `vm_superio`, the rest of Phase 2. `vm_allocator` is built, with [PKG-05](../evidence/pkg-05.md) as its record. The worker lifecycle is in `machine` for one vCPU, as [ADR-0003](../adr/0003-serve-each-vcpu-from-one-call-that-a-control-value-steers.md) decides, with [PKG-04](../evidence/pkg-04.md) as its record. More than one vCPU needs its own experiment first: a worker thread cannot borrow the VM.
+1. Build `vm_superio`, the rest of Phase 2. `vm_allocator` is built, with [PKG-05](../evidence/pkg-05.md) as its record. The worker lifecycle is in `machine` for one vCPU, as [ADR-0003](../adr/0003-serve-each-vcpu-from-one-call-that-a-control-value-steers.md) decides, with [PKG-04](../evidence/pkg-04.md) as its record. More than one vCPU needs its own experiment first: a worker thread cannot borrow the VM. [PKG-06](../evidence/pkg-06.md) records an audit of the built packages against the rust-vmm sources and what it changed. Generating `kvm_bindings` is what it left, behind open question 2 of DESIGN-0002.
 2. Run P09 and P10 when device work is near. They answer C09 and C10, which only the virtio and event packages need.
 3. Keep every owner that the kernel ties to another tied in the types. PKG-03 found a vCPU that could outlive its VM, with a C program that shows the guest reading freed RAM. Check each new owner against what the kernel keeps alive, not only against which descriptor was closed.
 4. Start `vm_superio` whenever convenient. It is independent of every open capability. `vm_superio`'s serial port is the first real device for the `vm_device` bus.

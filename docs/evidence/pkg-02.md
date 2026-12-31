@@ -78,6 +78,6 @@ The pin and region cases close the chain ADR-0001 asked for: a region lends its 
 - **`KVM_EXIT_INTERNAL_ERROR`, `FAIL_ENTRY` and `SHUTDOWN` on real KVM.** They are parsed from hand-built records.
 - **The glibc `sigset_t` and `timespec` layouts in `kvm`.** P08 checked them with static assertions. The package gate does not.
 - **Concurrent access to guest memory.** `vm_memory` is synchronous. C09 is still open.
-- **A range that crosses two adjacent regions.** It is refused, by choice.
+- **A range that crosses two adjacent regions.** It was refused when this was recorded. [PKG-06](pkg-06.md) allows it.
 - **`Fd.adopt` is trusted**, as PKG-01 notes. `kvm` uses it for the VM and vCPU descriptors.
 - **One Intel host and one compiler.**

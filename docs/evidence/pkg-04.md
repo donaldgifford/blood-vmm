@@ -89,7 +89,7 @@ The cases that forged a stop handle and cleared its flag now forge a control and
 - **Requests from two threads at once.** One thread made requests in every test.
 - **More than one vCPU.** Still open, as ADR-0003 says.
 - **Reading registers or guest RAM while paused.** Nothing outside the worker can reach either.
-- **The wait in `pause` is a busy loop.** With no session yet it spins until one starts. Its length was not measured.
+- **The wait in `pause` was a busy loop** when this was recorded. [PKG-06](pkg-06.md) made it block.
 - **Pause latency** was not measured.
 - **A defect that fails to compile counts as caught.** The first version of one defect here did, and was only seen by reading the counts. The gate does not check for it.
 - **Thread pool growth under load**, which [P12](p12.md) saw, was not looked at again. The example's pauses mode does not count mappings.
