@@ -10,6 +10,7 @@ The Blood packages of blood-vmm. Each is tested by itself. The package map and t
 | `vm_memory` | Guest RAM: regions with guest addresses, and a set of them found by binary search. An access may cross adjacent regions | `vmm_sys` |
 | `vm_device` | A bus of address ranges that do not overlap, kept in address order and found by binary search, and the service devices answer through | nothing |
 | `vm_allocator` | Address ranges and ID numbers that do not collide: first fit, last fit or an exact base, with an alignment. Kept in ordered trees | nothing |
+| `vm_superio` | A 16550A serial port and an i8042 reset controller, after rust-vmm's vm-superio. A device raises its line through the `Trigger` service, and the port sends bytes through `Line` | nothing |
 | `machine` | A machine as a layer: the KVM device, RAM, and a VM with its slots. Runs a vCPU, routes its exits to buses, and stops it from another thread. x86_64 start in a module | `kvm`, `kvm_bindings`, `vm_memory`, `vm_device`, `vmm_sys` |
 
 The workspace is rooted at the repository root in `workspace.blood`. [`examples/hello_guest`](../examples/hello_guest/main.blood) is a guest that uses these packages and nothing private to them.
@@ -33,6 +34,7 @@ The package gate is `tests/run.sh`. It runs the tests in both profiles, checks d
 - **Use `machine` from a function that takes its `Teardown`.** Provide a `vm_device.Devices` layer, then `machine.Machine.Up(ram, teardown)`, then call `Machine.load` and `Machine.run`. Read `Teardown.failed` after the `provide` ends. A layer does not take the counter as a local.
 - **Each vCPU number is served once per machine.** `Machine.run` is the vCPU's whole life: pause and resume it, do not run it again. A second `Machine.run` with the same number fails with `EEXIST`.
 - **Steer a session with `machine.Control`,** as ADR-0003 decides. `StopSignal.block` before any thread starts, then `Control.new`, and share it with the worker that calls `Machine.run`. From any thread, `pause` waits until the worker has parked, `resume` lets it go on and `stop` ends the session. `ask_pause` and `has_parked` ask without waiting. `pause` blocks, so let one thread at a time wait in it, and have a worker that gives up before `Machine.run` call `Control.abandon`. Call `Control.release` after the session.
+- **Put a `vm_superio.Serial` behind a mutex in your `vm_device.Devices` layer,** and state `needs { vm_superio.Line, vm_superio.Trigger }` on the layer's header. `examples/serial_guest` has the shape. Feed it with `enqueue_raw_bytes`, which returns how many bytes it took.
 - **Read an exit's bytes with `kvm.Data.read`.** `Event.IoOut` and `Event.MmioWrite` carry a `kvm.Data`, which holds eight bytes or fewer in place. Build one with `Data.of`.
 - **The stop signal follows ADR-0002.** Without `machine`: `Vcpu.accept` on the worker, a stop flag, `StopSignal.send`, and `StopSignal.take` after the worker stops.
 - **Tests that need no host** provide `vmm_sys.Ledger.Memory`, `vmm_sys.Os.Fake` and `kvm.Host.Fake`, then ask `vmm_sys.Audit` what is left. Tests that need KVM carry `@tag("kvm")`.

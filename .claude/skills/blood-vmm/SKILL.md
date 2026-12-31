@@ -77,6 +77,8 @@ Borrowing across packages, all from `spikes/p04b`:
 - For a small set that is built once and searched often, a sorted `Vec` with a binary search beat `std.BTreeMap` at every size tried up to 1,024 (`docs/evidence/pkg-06.md`). `pkg/vm_device/bus.blood` has the shape.
 - A fixed array is a local buffer with no allocation: `let buf: [u8; 8] = [0; 8]`, passed as `mut buf[0..n]`. A function cannot return a slice of a field of its argument (`view_escapes`), so copy out through a `mut [u8]` parameter.
 - To wait for another thread, block on a `Channel` and check the state again after each receive. Send on every path that ends what is waited for, including failures before it starts.
+- A layer that calls another service states it on its header: `layer Devices.Uart: vm_device.Devices needs { vm_superio.Line } { ... }`. Its operations cannot (`service_wiring`). `examples/serial_guest` has a device layer that holds a `Shared<Mutex<Serial>>` and calls the port inside `with_mutex`.
+- std has `VecDeque`. Bytes to text is `std.text.from_utf8_lossy`, and text to bytes is `std.bytes.of_str`.
 - In `tests/run.sh` a planted defect must compile. Inside the double-quoted `sed` there, `&` is the match and `\&` is a literal ampersand.
 - To stop a `for_each` or `for_each_range` early, `fail` from the closure and catch it around the call. Write the call with no `?`: with one, the compiler reports that nothing can fail.
 - A `match` cannot change what it looks at (`match mut x` is a syntax error). To hold one of several mutable things, give each its own field.
