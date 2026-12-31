@@ -62,8 +62,10 @@ this project adheres to [Semantic Versioning](https://semver.org/).
 - Record the audit against rust-vmm and its fixes
 - Record vm_superio as Pure
 - Track what vm_superio leaves for later phases
+- Compare BloodVM and Bloodboxer with blood-vmm
 - Record the bindings generator and the Phase 3 kernel choice
 - Record P14 and the three Phase 3 tasks it completes
+- Bring INV-0006 up to date with PKG-08 and P14
 
 ### Performance
 
