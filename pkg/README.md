@@ -9,6 +9,7 @@ The Blood packages of blood-vmm. Each is tested by itself. The package map and t
 | `kvm` | The KVM device, a VM, a slot that borrows its RAM, a vCPU with typed exits and replies, and the stop signal | `vmm_sys`, `kvm_bindings` |
 | `vm_memory` | Guest RAM: regions with guest addresses, and a fixed set of them | `vmm_sys` |
 | `vm_device` | A bus of address ranges that do not overlap, and the service devices answer through | nothing |
+| `vm_allocator` | Address ranges and ID numbers that do not collide: first fit, last fit or an exact base, with an alignment | nothing |
 | `machine` | A machine as a layer: the KVM device, RAM, and a VM with its slots. Runs a vCPU, routes its exits to buses, and stops it from another thread. x86_64 start in a module | `kvm`, `kvm_bindings`, `vm_memory`, `vm_device`, `vmm_sys` |
 
 The workspace is rooted at the repository root in `workspace.blood`. [`examples/hello_guest`](../examples/hello_guest/main.blood) is a guest that uses these packages and nothing private to them.

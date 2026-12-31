@@ -13,6 +13,7 @@
 #      the vCPU's borrow of its VM guards against.
 #   6. The guest example prints what the P07 C reference prints, and runs
 #      1,000 machines in one process with nothing left behind, as P11 did.
+#   7. The board example prints the plan in examples/board_plan/expected.txt.
 #
 # Tests named "linux:" call the host. Tests tagged `kvm` need a /dev/kvm this
 # user can open. Without one they are left out, the defects that only they
@@ -65,6 +66,22 @@ readonly DEFECTS=(
   "bus width of three accepted|pkg/vm_device/bus.blood|s/if len != 1 \&\& len != 2 \&\& len != 4 \&\& len != 8 { fail/if len == 0 || len > 8 { fail/"
   "bus offset is the whole address|pkg/vm_device/bus.blood|s/return Hit { device: r.device, offset: addr - r.base }/return Hit { device: r.device, offset: addr }/"
   "bus read reaches the wrong device|pkg/vm_device/bus.blood|s/Devices.read(hit.device, hit.offset, mut data)/Devices.read(hit.device + 1, hit.offset, mut data)/"
+  "alignment of three accepted|pkg/vm_allocator/address.blood|s/if align == 0 || align & (align - 1) != 0 { fail/if align == 0 { fail/"
+  "exact request may end in the next range|pkg/vm_allocator/address.blood|s/.Some(gap) => if last <= gap.last { Spot/.Some(gap) => if base <= gap.last { Spot/"
+  "exact request may run past the pool|pkg/vm_allocator/address.blood|s/if base < a.base || last > a.last { fail/if base < a.base { fail/"
+  "a held address is taken for the gap above it|pkg/vm_allocator/address.blood|s/=> if base <= addr { .Some(Gap { base, last }) }/=> if base <= MAX { .Some(Gap { base, last }) }/"
+  "first fit ignores the length|pkg/vm_allocator/address.blood|s/if start > hi || len - 1 > hi - start { return .None }/if start > hi { return .None }/"
+  "first fit does not align|pkg/vm_allocator/address.blood|s/let start = if over == 0 { lo } else {/let start = if over < align { lo } else {/"
+  "last fit may start below the gap|pkg/vm_allocator/address.blood|s/if start < lo { return .None }/if start > hi { return .None }/"
+  "the gap below a new range is lost|pkg/vm_allocator/address.blood|s/if spot.gap.base < spot.at { add_gap/if spot.gap.base > spot.at { add_gap/"
+  "the gap above a new range starts inside it|pkg/vm_allocator/address.blood|s/add_gap(mut a, last + 1, spot.gap.last) }/add_gap(mut a, last, spot.gap.last) }/"
+  "part of a range can be freed|pkg/vm_allocator/address.blood|s/if a.held.get_cloned(r.base) != .Some(r.len) { fail/if a.held.get_cloned(r.base) == .None { fail/"
+  "a freed range does not join the gap below|pkg/vm_allocator/address.blood|s/.Some(below) => { drop_gap(mut a, r.base - 1); base = below }/.Some(below) => { let _ = below }/"
+  "a freed range does not join the gap above|pkg/vm_allocator/address.blood|s/.Some(above) => { drop_gap(mut a, above.last); last = above.last }/.Some(above) => { let _ = above }/"
+  "a used gap stays in the falling tree|pkg/vm_allocator/address.blood|s/let _ = a.down.remove(MAX - last)/let _ = a.down.len()/"
+  "IDs run past the last|pkg/vm_allocator/id.blood|s/if s.fresh > s.last.to_u64() { fail/if s.fresh > 0xFFFFFFFF { fail/"
+  "a freed ID comes back highest first|pkg/vm_allocator/id.blood|s/match s.freed.pop_first() {/match s.freed.pop_last() {/"
+  "an ID can be freed twice|pkg/vm_allocator/id.blood|s/if !s.freed.insert(id) { fail/if !s.freed.insert(id) \&\& id != id { fail/"
   "every slot numbered zero|pkg/machine/lib.blood|s/b.vm.pin(i.to_u32(), reg.gpa(), reg.mapping())/b.vm.pin(0, reg.gpa(), reg.mapping())/"
   "failed slot removal not counted|pkg/machine/lib.blood|s/.Err(back) => { report(t, vmm_sys.EIO); left.push(move back) }/.Err(back) => { left.push(move back) }/"
   "failed VM close not counted|pkg/machine/lib.blood|s/report(t, proof.code)/report(t, 0 * proof.code)/"
@@ -339,12 +356,27 @@ run_example() {
   done
 }
 
+run_board() {
+  local dir profile
+  note "== board example"
+  dir="$(stage board)"
+  for profile in dev release; do
+    if (cd "${dir}" && blood --db "${dir}.db" build board_plan.main "--${profile}" -o "${WORK}/board-${profile}" > "${WORK}/board-${profile}.log" 2>&1); then
+      expect "${profile}: the plan is the expected one" "$(cat "${ROOT}/examples/board_plan/expected.txt")" "$(timeout 20 "${WORK}/board-${profile}" 2>&1 || true)"
+    else
+      bad "${profile}: build failed"
+      sed 's/^/        /' "${WORK}/board-${profile}.log" | head -n 20
+    fi
+  done
+}
+
 main() {
   run_tests
   run_depcheck
   run_refused
   run_defects
   run_kernel
+  run_board
   run_example
   if [[ "${failures}" -eq 0 && "${HAVE_KVM}" -eq 0 ]]; then
     note "RESULT PKG PASS (no usable /dev/kvm: KVM tests left out)"

@@ -30,3 +30,5 @@ hello_guest kvm_bindings
 hello_guest vm_device
 hello_guest vm_memory
 hello_guest vmm_sys
+board_plan vm_allocator
+board_plan vm_device

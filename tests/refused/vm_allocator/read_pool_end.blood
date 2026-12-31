@@ -1,0 +1,6 @@
+namespace consumer
+
+// The pool's bounds are its own. A caller learns them from what it asked for.
+pub fn read_pool_end(a: vm_allocator.Addresses) -> u64 {
+    a.last
+}

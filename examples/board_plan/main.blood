@@ -1,0 +1,68 @@
+namespace board_plan
+
+// Lays out a small board with the public packages: a window and an
+// interrupt line for each device, from `vm_allocator`, put on a
+// `vm_device` bus. It prints the plan. No guest runs.
+//
+// The numbers are the ones a small x86 board uses: device windows of 4 KiB
+// in the 64 KiB below 0xD0010000, and interrupt lines 5 to 7.
+
+priv const WINDOW_BASE: u64 = 0xD0000000
+priv const WINDOW_LEN: u64 = 0x10000
+priv const PAGE: u64 = 0x1000
+priv const FIRST_LINE: u32 = 5
+priv const LAST_LINE: u32 = 7
+
+priv fn why(w: vm_allocator.Why) -> str {
+    match w {
+        .Empty => "empty"
+        .Wraps => "wraps"
+        .Align => "align"
+        .Outside => "outside"
+        .Overlaps => "overlaps"
+        .NoRoom => "no_room"
+        .NotHeld => "not_held"
+    }
+}
+
+/// Places one device and puts it on the bus. Returns its line of the plan.
+priv fn place(name: str, device: u32, len: u64, policy: vm_allocator.Policy, mut windows: vm_allocator.Addresses, mut lines: vm_allocator.Ids, mut bus: vm_device.Bus) -> str {
+    let r = try { windows.allocate(len, PAGE, policy)? } catch { vm_allocator.Refused { why: w } => return "$name refused=window:${why(w)}\n" }
+    let line = try { lines.allocate()? } catch {
+        vm_allocator.Refused { why: w } => {
+            // Give the window back: a device with no line is not placed.
+            let _ = try { windows.free(r)?; true } catch { vm_allocator.Refused { .. } => false }
+            return "$name refused=line:${why(w)}\n"
+        }
+    }
+    let on_bus = try { bus.register(r.base, r.len, device)?; true } catch { vm_device.BadRange { .. } => false }
+    if !on_bus { return "$name refused=bus\n" }
+    "$name base=${r.base} len=${r.len} line=$line\n"
+}
+
+priv fn plan() -> str fails { vm_allocator.Refused } {
+    let windows = vm_allocator.Addresses.new(WINDOW_BASE, WINDOW_LEN)?
+    let lines = vm_allocator.Ids.new(FIRST_LINE, LAST_LINE)?
+    let bus = vm_device.Bus.new()
+    let out = ""
+    // A device the guest expects at a fixed address goes first.
+    out = "${out}${place("rtc", 1, 0x1000, .Exact { base: WINDOW_BASE + 0x8000 }, mut windows, mut lines, mut bus)}"
+    out = "${out}${place("net", 2, 0x200, .First, mut windows, mut lines, mut bus)}"
+    out = "${out}${place("disk", 3, 0x200, .First, mut windows, mut lines, mut bus)}"
+    // The lines have run out. The window this one took is given back.
+    out = "${out}${place("rng", 4, 0x200, .First, mut windows, mut lines, mut bus)}"
+    // A second device at the fixed address is refused.
+    out = "${out}${place("rtc2", 5, 0x1000, .Exact { base: WINDOW_BASE + 0x8000 }, mut windows, mut lines, mut bus)}"
+    out = "${out}windows=${windows.count()} lines=${lines.count()} on_bus=${bus.count()}\n"
+    for r in windows.held() {
+        let hit = try { bus.find(r.base, 1)?.device } catch { vm_device.Unclaimed { .. } => 0 }
+        out = "${out}held base=${r.base} last=${r.last()} device=$hit\n"
+    }
+    out
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio } {
+    let text = try { plan()? } catch { vm_allocator.Refused { why: w } => "pool refused=${why(w)}\n" }
+    let wrote = try { std.sys.Stdio.write_out(text)?; true } catch { std.sys.IoError { .. } => false }
+    if wrote && !text.contains("pool refused") { 0 } else { 1 }
+}

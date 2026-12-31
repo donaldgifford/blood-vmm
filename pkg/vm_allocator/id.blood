@@ -1,0 +1,40 @@
+namespace vm_allocator
+
+/// A pool of ID numbers, such as interrupt lines. No ID is held twice.
+pub struct Ids {
+    priv first: u32
+    priv last: u32
+    /// The lowest ID that has never been given out. Wider than an ID, so
+    /// that it can pass `last`.
+    priv fresh: u64
+    /// IDs given out and given back, in order.
+    priv freed: std.BTreeSet<u32>
+}
+
+/// A pool of the IDs `first..=last`, with nothing held.
+pub fn Ids.new(first: u32, last: u32) -> Ids fails { Refused } {
+    if first > last { fail Refused { why: .Empty } }
+    Ids { first, last, fresh: first.to_u64(), freed: std.BTreeSet.new<u32>() }
+}
+
+/// How many IDs are held.
+pub fn Ids.count(s: Ids) -> u64 { s.fresh - s.first.to_u64() - s.freed.len() }
+
+/// Holds the lowest free ID.
+pub fn Ids.allocate(mut s: Ids) -> u32 fails { Refused } {
+    // Every freed ID is below every fresh one.
+    match s.freed.pop_first() {
+        .Some(id) => return id
+        .None => ()
+    }
+    if s.fresh > s.last.to_u64() { fail Refused { why: .NoRoom } }
+    let id = s.fresh.to_u32()
+    s.fresh = s.fresh + 1
+    id
+}
+
+/// Gives back an ID that is held. One that is not is refused.
+pub fn Ids.free(mut s: Ids, id: u32) fails { Refused } {
+    if id < s.first || id.to_u64() >= s.fresh { fail Refused { why: .NotHeld } }
+    if !s.freed.insert(id) { fail Refused { why: .NotHeld } }
+}
