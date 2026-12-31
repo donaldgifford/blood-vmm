@@ -157,7 +157,8 @@ Starts after the managed worker gate. The serial model and address allocator are
 <!--docz:tasks:start-->
 #### Tasks
 
-- [ ] Add the worker lifecycle to `machine`.
+- [x] Decide how a vCPU lasts across pause and resume. [P12](../evidence/p12.md) tried the shapes, and [ADR-0003](../adr/0003-serve-each-vcpu-from-one-call-that-a-control-value-steers.md) proposes one.
+- [ ] Add the worker lifecycle to `machine`, as ADR-0003 decides once it is accepted.
 - [ ] Build `vm_superio` with its own example.
 - [ ] Build `vm_allocator` with its own example.
 

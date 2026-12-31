@@ -154,7 +154,7 @@ Eight of ten capabilities are Pure and none has needed a wrapper. This document 
 <!--docz:recommendation:start-->
 ## Recommendation
 
-1. Plan Phase 2 before building it. Phase 1 is complete: six packages and a guest example are built and tested, and [PKG-03](../evidence/pkg-03.md) records the result. The machine runs each vCPU number once, inside one operation. Managed execution needs a vCPU that lasts across calls, and that shape has not been tried.
+1. Decide [ADR-0003](../adr/0003-serve-each-vcpu-from-one-call-that-a-control-value-steers.md), then add the worker lifecycle to `machine`. Phase 1 is complete, with [PKG-03](../evidence/pkg-03.md) as its record. [P12](../evidence/p12.md) showed a vCPU paused and resumed from another thread without being recreated, by serving it from one call.
 2. Run P09 and P10 when device work is near. They answer C09 and C10, which only the virtio and event packages need.
 3. Keep every owner that the kernel ties to another tied in the types. PKG-03 found a vCPU that could outlive its VM, with a C program that shows the guest reading freed RAM. Check each new owner against what the kernel keeps alive, not only against which descriptor was closed.
 4. Start `vm_allocator` and `vm_superio` whenever convenient. They are independent of every open capability. `vm_superio`'s serial port is the first real device for the `vm_device` bus.

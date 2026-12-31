@@ -1,0 +1,90 @@
+namespace app
+
+// The smallest machine that can host a session: the KVM device, one region
+// of RAM and one VM with one slot, held by a layer and released in order.
+// It uses the public `kvm` and `vmm_sys` packages and nothing else.
+
+priv const RAM_GPA: u64 = 0x1000
+priv const RAM_LEN: u64 = 0x2000
+priv const TSS_ADDR: u64 = 0xFFFBD000
+
+/// A VM and its slot. The slot borrows RAM this struct does not hold.
+priv linear struct Board { vm: kvm.Vm, pins: Vec<kvm.Pin> }
+
+priv fn discard(move p: kvm.Pin, proof: kvm.Closed) {
+    match p.discard(proof) { .Ok(_) => (), .Err(again) => discard(move again, proof) }
+}
+
+priv fn board_end(move b: Board) needs { kvm.Host, vmm_sys.Os } {
+    let Board { vm, pins } = move b
+    let left: Vec<kvm.Pin> = []
+    for p in move pins {
+        match p.remove(vm) { .Ok(_) => (), .Err(back) => left.push(move back) }
+    }
+    let proof = vm.close()
+    for p in move left { discard(move p, proof) }
+}
+
+priv fn board_new(k: kvm.Kvm, ram: vmm_sys.Mapping) -> Board from { ram } needs { kvm.Host, vmm_sys.Os } fails { std.os.Errno } {
+    let vm = k.create_vm()?
+    try { vm.set_tss_addr(TSS_ADDR)? } catch {
+        std.os.Errno { code } => { let _ = vm.close(); fail std.os.Errno { code } }
+    }
+    let pin = try { vm.pin(0, RAM_GPA, ram)? } catch {
+        std.os.Errno { code } => { let _ = vm.close(); fail std.os.Errno { code } }
+    }
+    let pins: Vec<kvm.Pin> = []
+    pins.push(move pin)
+    Board { vm: move vm, pins: move pins }
+}
+
+priv fn kvm_end(move k: kvm.Kvm) needs { vmm_sys.Os } { let _ = k.close() }
+
+priv fn ram_end(move ram: vmm_sys.Mapping) needs { vmm_sys.Os } { let _ = ram.free() }
+
+priv fn ram_new(prog: Vec<u8>) -> vmm_sys.Mapping needs { vmm_sys.Os } fails { std.os.Errno } {
+    let ram = vmm_sys.Mapping.anonymous(RAM_LEN)?
+    let loaded = try { ram.write(0, prog)?; true } catch { vmm_sys.OutOfRange { .. } => false }
+    if !loaded {
+        let _ = ram.free()
+        fail std.os.Errno { code: vmm_sys.EIO }
+    }
+    ram
+}
+
+/// A vCPU in real mode, about to execute the first byte of RAM.
+priv fn vcpu_new(b: Board, k: kvm.Kvm) -> kvm.Vcpu from { b } needs { kvm.Host, vmm_sys.Os } fails { std.os.Errno } {
+    let v = b.vm.create_vcpu(k, 0)?
+    try {
+        let sregs = v.sregs()?
+        sregs.cs.base = 0
+        sregs.cs.selector = 0
+        v.set_sregs(sregs)?
+        let regs = kvm_bindings.x86_64.Regs.zero()
+        regs.rip = RAM_GPA
+        regs.rflags = 2
+        v.set_regs(regs)?
+    } catch {
+        std.os.Errno { code } => { let _ = v.close(); fail std.os.Errno { code } }
+    }
+    v
+}
+
+pub service Rig {
+    /// One vCPU for its whole life: created, served until `control` asks
+    /// for a stop or the guest ends, then closed. Returns a session code.
+    fn serve(control: Control, wake: std.sync.Channel<u8>, seen: std.sync.Atomic<u64>) -> u64 fails { std.os.Errno };
+}
+
+pub layer Rig.Up(prog: Vec<u8>): Rig needs { kvm.Host, vmm_sys.Os } fails { std.os.Errno, kvm.WrongApi } {
+    let k: kvm.Kvm = kvm.Kvm.open()?
+    defer kvm_end(move k)
+    let ram: vmm_sys.Mapping = ram_new(prog)?
+    defer ram_end(move ram)
+    let board: Board = board_new(k, ram)?
+    defer board_end(move board)
+
+    fn serve(control: Control, wake: std.sync.Channel<u8>, seen: std.sync.Atomic<u64>) -> u64 fails { std.os.Errno } {
+        serve_on(board, k, control, wake, seen)?
+    }
+}

@@ -1,0 +1,139 @@
+namespace app
+
+// A session is one call that owns a vCPU for its whole life. The thread
+// that makes the call is the vCPU's worker. Another thread steers it
+// through a `Control`: pause, resume, stop.
+//
+// A request changes one atomic word that holds what is wanted and how many
+// requests there have been, so the worker always reads a matching pair.
+// Then it wakes the worker: with the stop signal, for a worker that is in
+// the guest, and for a resume or a stop also with a token on the channel,
+// for a worker that is parked. The worker never trusts a wake. It reads
+// the word and acts on that.
+//
+// A pause sends no token. A parked worker has nothing to do for a pause,
+// and a token it sent itself would wake the worker once after it had
+// acknowledged.
+
+pub const RUN: u8 = 0
+pub const PAUSE: u8 = 1
+pub const STOP: u8 = 2
+
+/// Session codes.
+pub const STOPPED: u64 = 0
+pub const HALTED: u64 = 1
+pub const CHANNEL_CLOSED: u64 = 2
+pub const BAD_EXIT: u64 = 3
+pub const UNEXPECTED: u64 = 4
+pub const NOT_ACCEPTED: u64 = 5
+pub const CLOSE_FAILED: u64 = 6
+pub const RUN_FAILED: u64 = 1000
+
+pub struct Control {
+    /// The request count, shifted left by two, with what is wanted in the
+    /// low two bits.
+    priv word: std.sync.Atomic<u64>
+    /// The request count the worker had read when it last parked.
+    priv parked: std.sync.Atomic<u64>
+    /// The worker's thread, or zero when no session is being served.
+    priv tid: std.sync.Atomic<i32>
+    /// Set when the session has ended, so that no one waits for it.
+    priv over: std.sync.Atomic<u8>
+    /// How many times the worker entered the guest.
+    priv entries: std.sync.Atomic<u64>
+    priv signal: kvm.StopSignal
+}
+
+pub fn Control.new(signal: kvm.StopSignal) -> Control {
+    Control {
+        word: std.sync.Atomic.new(RUN.to_u64()), parked: std.sync.Atomic.new(0u64),
+        tid: std.sync.Atomic.new(0i32), over: std.sync.Atomic.new(0u8), entries: std.sync.Atomic.new(0u64), signal,
+    }
+}
+
+pub fn Control.over(c: Control) -> bool { c.over.load(.SeqCst) == 1 }
+
+pub fn Control.entries(c: Control) -> u64 { c.entries.load(.SeqCst) }
+
+/// Records the request and wakes the worker. Returns the request's number.
+priv fn request(c: Control, wake: std.sync.Channel<u8>, what: u8) -> u64 needs { kvm.Host } {
+    let n: u64 = 0
+    loop {
+        let old = c.word.load(.SeqCst)
+        n = (old >> 2) + 1
+        let (_, swapped) = c.word.compare_exchange(old, (n << 2) | what.to_u64(), .SeqCst, .SeqCst)
+        if swapped { break }
+    }
+    if what != PAUSE { let _ = wake.send(what) }
+    let tid = c.tid.load(.SeqCst)
+    if tid != 0 { let _ = c.signal.send(tid) }
+    n
+}
+
+/// Asks the worker to leave the guest and park, and waits until it has.
+/// Returns false when the session ended first.
+pub fn Control.pause(c: Control, wake: std.sync.Channel<u8>) -> bool needs { kvm.Host } {
+    let n = request(c, wake, PAUSE)
+    while c.parked.load(.SeqCst) < n {
+        if c.over() { return false }
+    }
+    true
+}
+
+pub fn Control.resume(c: Control, wake: std.sync.Channel<u8>) needs { kvm.Host } { let _ = request(c, wake, RUN) }
+
+pub fn Control.stop(c: Control, wake: std.sync.Channel<u8>) needs { kvm.Host } { let _ = request(c, wake, STOP) }
+
+priv fn zeros(move reply: kvm.Reply) needs { vmm_sys.Os } {
+    let data: Vec<u8> = []
+    for _ in 0..reply.size() { data.push(0) }
+    match reply.give(data) { .Ok(_) => (), .Err(back) => zeros(move back) }
+}
+
+/// The session loop. The vCPU is borrowed for as long as the session lasts.
+priv fn session(mut v: kvm.Vcpu, c: Control, wake: std.sync.Channel<u8>, seen: std.sync.Atomic<u64>) -> u64 needs { kvm.Host, vmm_sys.Os } {
+    loop {
+        let word = c.word.load(.SeqCst)
+        let n = word >> 2
+        let want = (word & 3).to_u8()
+        if want == STOP { return STOPPED }
+        if want == PAUSE {
+            // A stop signal sent to get here is still pending. Take it,
+            // or the next entry would return at once.
+            let _ = c.signal.take()
+            c.parked.store(n, .SeqCst)
+            let woke = try { let _ = wake.recv()?; true } catch { std.sync.ChannelClosed { .. } => false }
+            if !woke { return CHANNEL_CLOSED }
+            continue
+        }
+        let _ = c.entries.fetch_add(1, .SeqCst)
+        let step = try { v.run()? } catch {
+            std.os.Errno { code } => return RUN_FAILED + code.to_u64()
+            kvm.BadExit { .. } => return BAD_EXIT
+        }
+        let (event, owed) = step.split()
+        match owed { .Some(reply) => zeros(move reply), .None => () }
+        match event {
+            .Interrupted => { let _ = c.signal.take() }
+            .IoOut { .. } => { let _ = seen.fetch_add(1, .SeqCst) }
+            .Halt => return HALTED
+            _ => return UNEXPECTED
+        }
+    }
+}
+
+/// Creates the vCPU, serves the session and closes the vCPU.
+pub fn serve_on(b: Board, k: kvm.Kvm, c: Control, wake: std.sync.Channel<u8>, seen: std.sync.Atomic<u64>) -> u64 needs { kvm.Host, vmm_sys.Os } fails { std.os.Errno } {
+    let v = vcpu_new(b, k)?
+    let accepted = try { v.accept(c.signal)?; true } catch { std.os.Errno { .. } => false }
+    let code = if accepted {
+        let _ = c.signal.take()
+        c.tid.store(kvm.thread_id(), .SeqCst)
+        let code = session(mut v, c, wake, seen)
+        c.tid.store(0, .SeqCst)
+        code
+    } else { NOT_ACCEPTED }
+    let closed = v.close()
+    c.over.store(1, .SeqCst)
+    if code == STOPPED && closed != 0 { CLOSE_FAILED } else { code }
+}

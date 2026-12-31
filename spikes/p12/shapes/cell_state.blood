@@ -1,0 +1,22 @@
+
+// The layer keeps the vCPU as plain state. That works only for a vCPU
+// whose `run` takes no `mut` borrow, so its counters sit in atomics. Such
+// a vCPU can be run again while a reply from the last run is still owed:
+// the compiler no longer prevents it, and a check at run time would have to.
+pub linear struct Cell { priv owner: view Vm, priv n: std.sync.Atomic<u64> }
+
+pub fn cell_new(vm: Vm) -> Cell from { vm } { Cell { owner: vm, n: std.sync.Atomic.new(0u64) } }
+pub fn Cell.run(c: Cell) -> u64 { c.n.fetch_add(1, .SeqCst) + 1 }
+priv fn cell_end(move c: Cell) { let Cell { n, .. } = move c; let _ = n.into_inner() }
+
+pub service M { fn step() -> u64; }
+
+pub layer M.Up: M {
+    let vm: Vm = Vm.new()
+    defer vm_end(move vm)
+    let cell: Cell = cell_new(vm)
+    defer cell_end(move cell)
+    fn step() -> u64 { cell.run() }
+}
+
+pub fn twice() -> u64 { provide { M.Up } { M.step() + M.step() } }

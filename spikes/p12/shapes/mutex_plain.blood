@@ -1,0 +1,3 @@
+
+// The same with a mutex that is not shared between threads.
+priv fn cpu_new(vm: Vm) -> std.sync.Mutex<Cpu> from { vm } { std.sync.Mutex.new<Cpu>(vm.cpu()) }
