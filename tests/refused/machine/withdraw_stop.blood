@@ -1,8 +1,9 @@
 namespace consumer
 
-// A stop cannot be taken back. The flag is the handle's own.
-pub fn withdraw_stop(stop: machine.StopHandle) -> bool needs { kvm.Host } {
-    let _ = stop.request()
-    stop.flag.store(0, .SeqCst)
-    stop.requested()
+// A request is made only through `pause`, `resume` and `stop`, which count
+// it and wake the worker. The word is the control's own.
+pub fn withdraw_stop(c: machine.Control) -> bool needs { kvm.Host } {
+    c.stop()
+    c.word.store(0, .SeqCst)
+    c.stopping()
 }

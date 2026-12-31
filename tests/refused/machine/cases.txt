@@ -3,7 +3,9 @@ accepted ok
 claim_worker unbound_name machine.enter
 dispatch_by_hand unbound_name machine.dispatch
 drive_by_hand unbound_name machine.drive
-forge_stop_handle privacy_violation
+fake_acknowledgement sealed_field_read `parked` is private
+forge_control privacy_violation
 forge_teardown privacy_violation
 local_teardown layer_captures_borrow
-withdraw_stop sealed_field_read `flag` is private
+park_by_hand unbound_name machine.next
+withdraw_stop sealed_field_read `word` is private

@@ -1,0 +1,6 @@
+namespace consumer
+
+// Reading the request and parking belong to the session loop.
+pub fn park_by_hand(c: machine.Control) needs { kvm.Host } {
+    let _ = machine.next(c)
+}

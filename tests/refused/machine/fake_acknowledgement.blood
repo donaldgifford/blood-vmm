@@ -1,0 +1,6 @@
+namespace consumer
+
+// Only the worker may say that it has parked.
+pub fn fake_acknowledgement(c: machine.Control) {
+    c.parked.store(1000, .SeqCst)
+}

@@ -37,18 +37,20 @@ pub service Machine {
     fn ram_len() -> u64;
     /// The length of a vCPU's run page on this host.
     fn run_len() -> u64 fails { std.os.Errno };
-    /// Creates vCPU `id`, starts it as `start` says and runs it on this
-    /// thread until the guest halts or shuts down, `stop` asks for a stop,
-    /// or KVM reports something the loop cannot go on from. Port exits go
-    /// to `buses.ports` and memory exits to `buses.mmio`. The vCPU is
-    /// closed before this returns.
+    /// Creates vCPU `id`, starts it as `start` says and serves it on this
+    /// thread: this call is the vCPU's whole life. It returns when the
+    /// guest halts or shuts down, `control` asks for a stop, or KVM
+    /// reports something the loop cannot go on from. While `control` asks
+    /// for a pause the thread is parked and the guest does not run. Port
+    /// exits go to `buses.ports` and memory exits to `buses.mmio`. The
+    /// vCPU is closed before this returns.
     ///
-    /// The handle's signal must already be blocked in this thread, which
+    /// The control's signal must already be blocked in this thread, which
     /// `kvm.StopSignal.block` did if it ran before the thread started.
     ///
-    /// KVM keeps a vCPU until its VM is gone, so each `id` runs once per
-    /// machine. A second call with the same `id` fails with `EEXIST`.
-    fn run(id: u32, start: x86_64.Start, buses: Buses, stop: StopHandle) -> Outcome fails { std.os.Errno, kvm.BadExit };
+    /// KVM keeps a vCPU until its VM is gone, so each `id` is served once
+    /// per machine. A second call with the same `id` fails with `EEXIST`.
+    fn run(id: u32, start: x86_64.Start, buses: Buses, control: Control) -> Outcome fails { std.os.Errno, kvm.BadExit };
 }
 
 /// A VM and the slots installed in it. The slots borrow RAM this struct
@@ -98,16 +100,16 @@ priv fn board_new(k: kvm.Kvm, mem: vm_memory.Memory, t: Teardown) -> Board from 
     b
 }
 
-priv fn started(mut v: kvm.Vcpu, start: x86_64.Start, buses: Buses, stop: StopHandle) -> Outcome needs { kvm.Host, vmm_sys.Os, vm_device.Devices } fails { std.os.Errno, kvm.BadExit } {
+priv fn started(mut v: kvm.Vcpu, start: x86_64.Start, buses: Buses, control: Control) -> Outcome needs { kvm.Host, vmm_sys.Os, vm_device.Devices } fails { std.os.Errno, kvm.BadExit } {
     x86_64.apply(start, v)?
-    drive(mut v, buses, stop)?
+    drive(mut v, buses, control)?
 }
 
 /// One vCPU from creation to close. A failure to close is reported only
 /// when nothing failed before it.
-priv fn run_vcpu(b: Board, k: kvm.Kvm, id: u32, start: x86_64.Start, buses: Buses, stop: StopHandle) -> Outcome needs { kvm.Host, vmm_sys.Os, vm_device.Devices } fails { std.os.Errno, kvm.BadExit } {
+priv fn run_vcpu(b: Board, k: kvm.Kvm, id: u32, start: x86_64.Start, buses: Buses, control: Control) -> Outcome needs { kvm.Host, vmm_sys.Os, vm_device.Devices } fails { std.os.Errno, kvm.BadExit } {
     let v = b.vm.create_vcpu(k, id)?
-    let outcome = try { started(mut v, start, buses, stop)? } catch {
+    let outcome = try { started(mut v, start, buses, control)? } catch {
         std.os.Errno { code } => { let _ = v.close(); fail std.os.Errno { code } }
         kvm.BadExit { why } => { let _ = v.close(); fail kvm.BadExit { why } }
     }
@@ -146,7 +148,7 @@ pub layer Machine.Up(ram: Vec<Ram>, t: Teardown): Machine needs { kvm.Host, vmm_
     fn read(gpa: u64, mut out: [u8]) fails { vm_memory.OutOfRange } { mem.read(gpa, mut out)? }
     fn ram_len() -> u64 { mem.len() }
     fn run_len() -> u64 fails { std.os.Errno } { k.run_len()? }
-    fn run(id: u32, start: x86_64.Start, buses: Buses, stop: StopHandle) -> Outcome fails { std.os.Errno, kvm.BadExit } {
-        run_vcpu(board, k, id, start, buses, stop)?
+    fn run(id: u32, start: x86_64.Start, buses: Buses, control: Control) -> Outcome fails { std.os.Errno, kvm.BadExit } {
+        run_vcpu(board, k, id, start, buses, control)?
     }
 }

@@ -21,6 +21,7 @@ this project adheres to [Semantic Versioning](https://semver.org/).
 - *(pkg)* Add kvm and vm_memory
 - *(pkg)* Add vm_device, machine and the guest example
 - *(spikes)* Add P12 for a vCPU that lasts across pause
+- *(machine)* Pause and resume a vCPU through a control value
 
 ### Bug Fixes
 
@@ -50,6 +51,7 @@ this project adheres to [Semantic Versioning](https://semver.org/).
 - Record PKG-02 for kvm and vm_memory
 - Record PKG-03 and close Phase 1
 - Record P12 and propose ADR-0003
+- Accept ADR-0003 and record the worker lifecycle
 
 ### Miscellaneous Tasks
 

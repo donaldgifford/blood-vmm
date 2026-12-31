@@ -20,7 +20,8 @@
 #
 # A defect marked `kvm:` can be caught only by a KVM test. One marked
 # `fake:` is run without the KVM tests, because with them it would spin a
-# guest that nothing can stop.
+# guest that nothing can stop. One marked `hangs:` leaves a thread waiting
+# for ever, so only the machine tests are run and they get HANG_LIMIT.
 
 set -euo pipefail
 
@@ -70,15 +71,26 @@ readonly DEFECTS=(
   "failed RAM unmap not counted|pkg/machine/lib.blood|s/priv fn mem_end(move mem: vm_memory.Memory, t: Teardown) needs { vmm_sys.Os } { report(t, mem.free()) }/priv fn mem_end(move mem: vm_memory.Memory, t: Teardown) needs { vmm_sys.Os } { report(t, 0 * mem.free()) }/"
   "vCPU close failure not reported|pkg/machine/lib.blood|s/if closed != 0 { fail std.os.Errno { code: closed } }/if closed == -77 { fail std.os.Errno { code: closed } }/"
   "real mode entry unchecked|pkg/machine/arch/x86_64/setup.blood|s/if entry > 0xFFFF { fail/if entry > 0xFFFFF { fail/"
-  "fake:stop flag never checked|pkg/machine/run.blood|s/if stop.requested() { return .Stopped }/if stop.requested() \&\& stop.signal.number() == 0 { return .Stopped }/"
-  "fake:run does not accept the stop signal|pkg/machine/run.blood|s/^    v.accept(stop.signal)?\$/    let _ = v.runs()/"
-  "stop request sent before the flag is set|pkg/machine/stop.blood|s/if tid == 0 { return 0 }/if tid == 0 { return s.signal.send(1) }/"
+  "fake:stop request never read|pkg/machine/control.blood|s/if want == STOP { return .Stop }/if want == STOP \&\& c.signal.number() == 0 { return .Stop }/"
+  "fake:run does not accept the stop signal|pkg/machine/run.blood|s/^    v.accept(c.signal)?\$/    let _ = v.runs()/"
+  "fake:a request signals when no worker is running|pkg/machine/control.blood|s/if tid != 0 { let _ = c.signal.send(tid) }/let _ = c.signal.send(tid + 1)/"
+  "fake:a pause of an ended session reports success|pkg/machine/control.blood|s/if c.over() { return false }/if c.over() { return true }/"
+  "fake:an ended session is not marked over|pkg/machine/control.blood|s/c.over.store(1, .SeqCst)/c.over.store(0, .SeqCst)/"
+  "hangs:fake:a resume does not wake a parked worker|pkg/machine/control.blood|s/if what != PAUSE { let _ = c.wake.send(0) }/if what == STOP { let _ = c.wake.send(0) }/"
+  "hangs:fake:a stop does not wake a parked worker|pkg/machine/control.blood|s/if what != PAUSE { let _ = c.wake.send(0) }/if what == RUN { let _ = c.wake.send(0) }/"
+  "hangs:fake:a worker parks and does not acknowledge|pkg/machine/control.blood|s/c.parked.store(word >> 2, .SeqCst)/let _ = word >> 2/"
+  "hangs:kvm:a request sends no signal to a worker in the guest|pkg/machine/control.blood|s/if tid != 0 { let _ = c.signal.send(tid) }/if tid == -1 { let _ = c.signal.send(tid) }/"
+  "a pause is acknowledged and the guest goes on|pkg/machine/control.blood|s/^        c.parked.store(word >> 2, .SeqCst)\$/&\n        if word != 0 { return .Enter }/"
   "kvm:unclaimed read is zero|pkg/machine/run.blood|s/for _ in 0..reply.size() { data.push(OPEN_BUS) }/for _ in 0..reply.size() { data.push(0) }/"
   "kvm:MMIO write routed to the next address|pkg/machine/run.blood|s/.MmioWrite { addr, data } => { let _ = write_or_drop(buses.mmio, addr, data) }/.MmioWrite { addr, data } => { let _ = write_or_drop(buses.mmio, addr + 1, data) }/"
 )
 
 # Seconds one test run may take. A planted defect can make a guest unstoppable.
 readonly LIMIT=300
+# Seconds the machine tests get under a defect that is expected to hang them.
+# They take under ten seconds when they pass.
+readonly HANG_LIMIT=90
+limit="${LIMIT}"
 
 # How many times each profile's trace is compared with the C reference.
 readonly EXAMPLE_RUNS=20
@@ -123,7 +135,7 @@ counts() {
   local dir="$1"
   shift
   local out status=0
-  out="$(cd "${dir}" && timeout "${LIMIT}" blood --db "${dir}.db" test "${TAGS[@]}" "$@" 2>&1)" || status=$?
+  out="$(cd "${dir}" && timeout "${limit}" blood --db "${dir}.db" test "${TAGS[@]}" "$@" 2>&1)" || status=$?
   if [[ "${status}" -eq 124 ]]; then
     printf 'hung'
     return
@@ -206,13 +218,19 @@ run_refused() {
 }
 
 run_defects() {
-  local entry what file expr dir got n=0
+  local entry what file expr dir got hangs n=0
   local -a only=()
   note "== planted defects"
   for entry in "${DEFECTS[@]}"; do
     IFS='|' read -r what file expr <<< "${entry}"
     n=$((n + 1))
     only=()
+    limit="${LIMIT}"
+    hangs=0
+    if [[ "${what}" == hangs:* ]]; then
+      what="${what#hangs:}"
+      hangs=1
+    fi
     if [[ "${what}" == fake:* ]]; then
       what="${what#fake:}"
       only=(--skip-tag kvm)
@@ -230,9 +248,14 @@ run_defects() {
       bad "${what}: the defect was not planted"
       continue
     fi
+    if [[ "${hangs}" -eq 1 ]]; then
+      limit="${HANG_LIMIT}"
+      only+=(machine)
+    fi
     got="$(counts "${dir}" "${only[@]}")"
+    limit="${LIMIT}"
     if [[ "${got}" == hung ]]; then
-      ok "${what}: the tests hung and were stopped after ${LIMIT} s"
+      ok "${what}: the tests hung and were stopped"
     elif [[ -n "${got}" ]] && ! all_passed "${got}"; then
       ok "${what}: ${got}"
     else
@@ -302,6 +325,17 @@ run_example() {
     expect "${profile}: every worker joined" "500" "$(field "${out}" workers_joined)"
     expect "${profile}: no signal left pending" "0" "$(field "${out}" leftover_signals)"
     expect "${profile}: no descriptor or mapping growth" "0 0" "$(field "${out}" fd_growth) $(field "${out}" map_growth)"
+  done
+  note "== example: one guest paused and resumed 100 times"
+  for profile in dev release; do
+    status=0
+    out="$(timeout "${LIMIT}" "${WORK}/hello-${profile}" pauses 2>&1)" || status=$?
+    expect "${profile}: paused session, exit status" "0" "${status}"
+    expect "${profile}: every pause was acknowledged" "100 100" "$(field "${out}" pauses) $(field "${out}" paused)"
+    expect "${profile}: the guest did not run during any pause" "0" "$(field "${out}" ran_while_paused)"
+    expect "${profile}: the guest went on after every resume" "100" "$(field "${out}" resumed)"
+    expect "${profile}: the session ended as stopped, torn down cleanly" "stopped_clean" "$(field "${out}" session)"
+    expect "${profile}: no signal left pending after the paused session" "0" "$(field "${out}" leftover_signals)"
   done
 }
 
