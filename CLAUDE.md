@@ -19,6 +19,7 @@ A Blood implementation of rust-vmm and the low-level packages it needs. Part of 
 ```sh
 blood test --db "$scratch"   # inner loop, from a package or workspace root
 just blood                   # finish gate for Blood code: blood check, then blood lint
+just kvm-bindings            # regenerate pkg/kvm_bindings from the kernel headers
 just lint                    # markdown, YAML, Actions and docz
 just test-pkg                # package gate: tests/run.sh
 just test                    # the package gate, then every spike under spikes/
@@ -27,7 +28,8 @@ just check                   # all of the above, before a commit
 
 - Always pass `--db` with a scratch directory, so a run does not share state with the user-wide cache.
 - `blood lint` fails on warnings and prints advice. Fix warnings. Read advice and decide.
-- CI runs `just lint` only. It has no Blood toolchain, so `just blood` and `just test` are local gates.
+- CI runs `just lint` and `just kvm-bindings-check`. It has no Blood toolchain, so `just blood` and `just test` are local gates.
+- `pkg/kvm_bindings/x86_64/abi.blood` is generated. To export a new request, constant or structure, add it to the allowlist in `tools/kvm-bindgen/gen.c` and run `just kvm-bindings`. Never edit the file by hand.
 - After commits, regenerate the changelog in its own `chore(changelog): ...` commit with `mise exec -- git-cliff -o CHANGELOG.md`.
 
 ## Blood versions

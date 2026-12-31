@@ -114,7 +114,7 @@ Five capabilities are settled and none needed a wrapper. Both caveats recorded o
 | Package | rust-vmm | Depends on | Decided by | Status | ADR |
 | --- | --- | --- | --- | --- | --- |
 | `vmm_sys` | vmm-sys-util | C02, C04, C05 | P01, P03, P04 | Pure | Built in `pkg/vmm_sys`. [PKG-01](../evidence/pkg-01.md) |
-| `kvm_bindings` | kvm-bindings | C03 | P02 | Pure | Built in `pkg/kvm_bindings` as a hand-written subset. [PKG-01](../evidence/pkg-01.md) |
+| `kvm_bindings` | kvm-bindings | C03 | P02 | Pure | Built in `pkg/kvm_bindings`. Hand-written at first, [PKG-01](../evidence/pkg-01.md), and generated from the kernel headers since [PKG-08](../evidence/pkg-08.md) |
 | `kvm` | kvm-ioctls | C02, C03, C05, C06 | P05, P06, P07 | Pure | Built in `pkg/kvm`. [PKG-02](../evidence/pkg-02.md), corrected by [PKG-03](../evidence/pkg-03.md) so that a vCPU borrows its VM |
 | `vm_memory` | vm-memory | C04, C05. C09 for concurrent access | P03, P04, P09 | Unknown | Built in `pkg/vm_memory` with synchronous access only, which needs C04 and C05. [PKG-02](../evidence/pkg-02.md). The status waits on C09 |
 | `vm_device` | vm-device | None | Its own tests | Pure | Built in `pkg/vm_device`: a bus and a device service. [PKG-03](../evidence/pkg-03.md) |
@@ -154,7 +154,7 @@ Eight of ten capabilities are Pure and none has needed a wrapper. This document 
 <!--docz:recommendation:start-->
 ## Recommendation
 
-1. Phase 2's packages are built: `vm_allocator`, with [PKG-05](../evidence/pkg-05.md) as its record, and `vm_superio`, with [PKG-07](../evidence/pkg-07.md). The worker lifecycle is in `machine` for one vCPU, as [ADR-0003](../adr/0003-serve-each-vcpu-from-one-call-that-a-control-value-steers.md) decides, with [PKG-04](../evidence/pkg-04.md) as its record. More than one vCPU needs its own experiment first: a worker thread cannot borrow the VM. [PKG-06](../evidence/pkg-06.md) records an audit of the built packages against the rust-vmm sources and what it changed. Generating `kvm_bindings` is what it left, behind open question 2 of DESIGN-0002.
+1. Phase 2's packages are built: `vm_allocator`, with [PKG-05](../evidence/pkg-05.md) as its record, and `vm_superio`, with [PKG-07](../evidence/pkg-07.md). The worker lifecycle is in `machine` for one vCPU, as [ADR-0003](../adr/0003-serve-each-vcpu-from-one-call-that-a-control-value-steers.md) decides, with [PKG-04](../evidence/pkg-04.md) as its record. More than one vCPU needs its own experiment first: a worker thread cannot borrow the VM. [PKG-06](../evidence/pkg-06.md) records an audit of the built packages against the rust-vmm sources and what it changed. Generating `kvm_bindings` is what it left, and [PKG-08](../evidence/pkg-08.md) did it.
 2. Run P09 and P10 when device work is near. They answer C09 and C10, which only the virtio and event packages need.
 3. Keep every owner that the kernel ties to another tied in the types. PKG-03 found a vCPU that could outlive its VM, with a C program that shows the guest reading freed RAM. Check each new owner against what the kernel keeps alive, not only against which descriptor was closed.
 4. Deliver the serial port's interrupt to a guest. `vm_superio`'s serial port is the first real device on the `vm_device` bus, and it counts its interrupts: `machine` has no interrupt controller yet.

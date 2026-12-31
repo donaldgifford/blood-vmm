@@ -16,6 +16,8 @@
 #   7. The board example prints the plan in examples/board_plan/expected.txt.
 #   8. The serial example, a guest that echoes text through a vm_superio
 #      port on real KVM, prints examples/serial_guest/expected.txt.
+#   9. pkg/kvm_bindings/x86_64/abi.blood is what tools/kvm-bindgen prints
+#      from the kernel headers, and a copy edited by hand is refused.
 #
 # Tests named "linux:" call the host. Tests tagged `kvm` need a /dev/kvm this
 # user can open. Without one they are left out, the defects that only they
@@ -239,6 +241,26 @@ run_tests() {
   done
 }
 
+run_bindgen() {
+  local dir
+  note "== generated bindings"
+  if "${ROOT}/tools/kvm-bindgen/run.sh" --check; then
+    ok "abi.blood is what the generator prints, twice, and a wrong field stops it"
+  else
+    bad "abi.blood does not match the generator"
+  fi
+  # Control: a committed copy with one value changed by hand has to fail.
+  dir="$(stage bindgen)"
+  mkdir -p "${dir}/tools"
+  cp -r "${ROOT}/tools/kvm-bindgen" "${dir}/tools/kvm-bindgen"
+  sed -i 's/^pub const KVM_RUN: u64 = 0xAE80$/pub const KVM_RUN: u64 = 0xAE81/' "${dir}/pkg/kvm_bindings/x86_64/abi.blood"
+  if "${dir}/tools/kvm-bindgen/run.sh" --check > /dev/null 2>&1; then
+    bad "a hand-edited abi.blood was accepted"
+  else
+    ok "a hand-edited abi.blood is refused"
+  fi
+}
+
 run_depcheck() {
   local dir
   note "== dependencies"
@@ -450,6 +472,7 @@ run_serial() {
 
 main() {
   run_tests
+  run_bindgen
   run_depcheck
   run_refused
   run_defects

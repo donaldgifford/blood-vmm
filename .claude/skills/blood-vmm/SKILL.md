@@ -79,6 +79,7 @@ Borrowing across packages, all from `spikes/p04b`:
 - To wait for another thread, block on a `Channel` and check the state again after each receive. Send on every path that ends what is waited for, including failures before it starts.
 - A layer that calls another service states it on its header: `layer Devices.Uart: vm_device.Devices needs { vm_superio.Line } { ... }`. Its operations cannot (`service_wiring`). `examples/serial_guest` has a device layer that holds a `Shared<Mutex<Serial>>` and calls the port inside `with_mutex`.
 - std has `VecDeque`. Bytes to text is `std.text.from_utf8_lossy`, and text to bytes is `std.bytes.of_str`.
+- A new KVM request, constant or structure goes in the allowlist `tools/kvm-bindgen/gen.c`, then `just kvm-bindings`. The generator stops when a field's offset, size or signedness is not what the Blood declaration lays out. Hand-written helpers live in `pkg/kvm_bindings/x86_64/extra.blood`.
 - In `tests/run.sh` a planted defect must compile. Inside the double-quoted `sed` there, `&` is the match and `\&` is a literal ampersand.
 - To stop a `for_each` or `for_each_range` early, `fail` from the closure and catch it around the call. Write the call with no `?`: with one, the compiler reports that nothing can fail.
 - A `match` cannot change what it looks at (`match mut x` is a syntax error). To hold one of several mutable things, give each its own field.

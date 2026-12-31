@@ -1,0 +1,31 @@
+namespace kvm_bindings.x86_64
+
+// Written by hand, beside the generated abi.blood: what the headers do not
+// declare as one structure, and constructors. The C oracle in
+// tests/conformance/kvm_abi checks the layout here.
+
+/// `struct kvm_signal_mask` followed by the kernel's eight-byte signal set.
+/// In C the set is a flexible array member, so `sizeof` there is 4.
+@repr(C) @derive(Copy)
+pub struct SignalMask {
+    pub len: u32
+    pub sigset: [u8; 8]
+}
+
+pub fn Segment.zero() -> Segment {
+    Segment { base: 0, limit: 0, selector: 0, kind: 0, present: 0, dpl: 0, db: 0, s: 0, l: 0, g: 0, avl: 0, unusable: 0, padding: 0 }
+}
+
+pub fn Regs.zero() -> Regs {
+    Regs { rax: 0, rbx: 0, rcx: 0, rdx: 0, rsi: 0, rdi: 0, rsp: 0, rbp: 0, r8: 0, r9: 0, r10: 0, r11: 0, r12: 0, r13: 0, r14: 0, r15: 0, rip: 0, rflags: 0 }
+}
+
+pub fn Sregs.zero() -> Sregs {
+    let seg = Segment.zero()
+    let table = DescriptorTable { base: 0, limit: 0, padding: [0; 3] }
+    Sregs { cs: seg, ds: seg, es: seg, fs: seg, gs: seg, ss: seg, tr: seg, ldt: seg, gdt: table, idt: table, cr0: 0, cr2: 0, cr3: 0, cr4: 0, cr8: 0, efer: 0, apic_base: 0, interrupt_bitmap: [0; 4] }
+}
+
+pub fn Run.zero() -> Run {
+    Run { request_interrupt_window: 0, immediate_exit: 0, padding1: [0; 6], exit_reason: 0, ready_for_interrupt_injection: 0, if_flag: 0, flags: 0, cr8: 0, apic_base: 0, exit: Exit { padding: [0; 256] }, kvm_valid_regs: 0, kvm_dirty_regs: 0, sync: [0; 2048] }
+}
