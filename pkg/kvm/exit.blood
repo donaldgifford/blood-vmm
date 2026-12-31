@@ -1,7 +1,8 @@
 namespace kvm
 
-// Reads the exit record KVM left in a run page. Every payload is copied
-// out: nothing an event holds points into the page.
+// Reads the exit record KVM left in a run page. The head of the page is
+// copied out once and every field is decoded from that copy. Every payload
+// is copied out too: nothing an event holds points into the page.
 
 /// Why an exit record was refused.
 @derive(Copy, Eq, Show)
@@ -10,12 +11,50 @@ pub enum Why { Truncated, Direction, Width, Count, Range, MmioLen }
 @derive(Copy, Eq, Show)
 pub struct BadExit { pub why: Why }
 
+/// The bytes a guest wrote. Up to eight are held in place, which covers
+/// every memory write and every port write that is not a string. More are
+/// held in a vector. Nothing here points into the run page.
+@derive(Eq, Show)
+pub struct Data {
+    /// The bytes when there are eight or fewer, with zeros after them.
+    priv small: [u8; 8]
+    priv len: u64
+    /// The bytes when there are more than eight, and empty otherwise.
+    priv big: Vec<u8>
+}
+
+/// A copy of `bytes`.
+pub fn Data.of(bytes: [u8]) -> Data {
+    let d = Data { small: [0; 8], len: bytes.len(), big: [] }
+    if d.len <= 8 {
+        for i in 0..d.len { d.small[i] = bytes[i] }
+    } else {
+        for b in bytes { d.big.push(b) }
+    }
+    d
+}
+
+pub fn Data.len(d: Data) -> u64 { d.len }
+
+/// Copies `out.len()` bytes from offset `at` into `out`. Returns false,
+/// and copies nothing, when they are not all there. A function cannot lend
+/// a slice of its argument's field, so the bytes are copied out.
+pub fn Data.read(d: Data, at: u64, mut out: [u8]) -> bool {
+    if at > d.len || out.len() > d.len - at { return false }
+    if d.len <= 8 {
+        for i in 0..out.len() { out[i] = d.small[at + i] }
+    } else {
+        for i in 0..out.len() { out[i] = d.big[at + i] }
+    }
+    true
+}
+
 /// What the vCPU did.
 @derive(Eq, Show)
 pub enum Event {
-    IoOut { port: u16, width: u8, count: u32, data: Vec<u8> },
+    IoOut { port: u16, width: u8, count: u32, data: Data },
     IoIn { port: u16, width: u8, count: u32 },
-    MmioWrite { addr: u64, data: Vec<u8> },
+    MmioWrite { addr: u64, data: Data },
     MmioRead { addr: u64, len: u32 },
     Halt,
     Shutdown,
@@ -38,27 +77,48 @@ pub linear enum Step {
     pub Owed { event: Event, reply: Reply },
 }
 
-priv fn word(page: vmm_sys.Mapping, at: u64, bytes: u64) -> u64 needs { vmm_sys.Os } fails { BadExit } {
-    let buf: Vec<u8> = [0, 0, 0, 0, 0, 0, 0, 0]
-    try { page.read(at, mut buf[0..bytes])? } catch { vmm_sys.OutOfRange { .. } => fail BadExit { why: .Truncated } }
+/// How much of the run page holds what an exit is decoded from: the
+/// fields before the exit union and the largest record read from it.
+priv const HEAD: u64 = 56
+
+/// The start of a run page, copied out once for each exit.
+priv struct Head { bytes: [u8; 56], len: u64 }
+
+/// Copies the head of the page in one read. A page shorter than the head
+/// gives what it has.
+priv fn head(page: vmm_sys.Mapping) -> Head needs { vmm_sys.Os } fails { BadExit } {
+    let h = Head { bytes: [0; 56], len: if page.len() < HEAD { page.len() } else { HEAD } }
+    try { page.read(0, mut h.bytes[0..h.len])? } catch { vmm_sys.OutOfRange { .. } => fail BadExit { why: .Truncated } }
+    h
+}
+
+/// A little-endian field of `bytes` bytes at offset `at` of the page.
+priv fn word(h: Head, at: u64, bytes: u64) -> u64 fails { BadExit } {
+    if at + bytes > h.len { fail BadExit { why: .Truncated } }
     let v: u64 = 0
-    for i in 0..bytes { v = v | (buf[i].to_u64() << (8 * i)) }
+    for i in 0..bytes { v = v | (h.bytes[at + i].to_u64() << (8 * i)) }
     v
 }
 
-priv fn copy(page: vmm_sys.Mapping, at: u64, size: u64) -> Vec<u8> needs { vmm_sys.Os } fails { BadExit } {
-    let out: Vec<u8> = []
-    for _ in 0..size { out.push(0) }
-    try { page.read(at, mut out[0..size])? } catch { vmm_sys.OutOfRange { .. } => fail BadExit { why: .Truncated } }
-    out
+/// Copies `size` bytes of the page from `at`, with no allocation when
+/// there are eight or fewer.
+priv fn copy(page: vmm_sys.Mapping, at: u64, size: u64) -> Data needs { vmm_sys.Os } fails { BadExit } {
+    let d = Data { small: [0; 8], len: size, big: [] }
+    try {
+        if size <= 8 { page.read(at, mut d.small[0..size])? } else {
+            d.big = std.Vec.zeroed_u8(size)
+            page.read(at, mut d.big[0..size])?
+        }
+    } catch { vmm_sys.OutOfRange { .. } => fail BadExit { why: .Truncated } }
+    d
 }
 
-priv fn io(v: Vcpu) -> Step from { v } needs { vmm_sys.Os } fails { BadExit } {
-    let direction = word(v.page, kvm_bindings.x86_64.RUN_IO_DIRECTION, 1)?.to_u8()
-    let width = word(v.page, kvm_bindings.x86_64.RUN_IO_SIZE, 1)?.to_u8()
-    let port = word(v.page, kvm_bindings.x86_64.RUN_IO_PORT, 2)?.to_u16()
-    let count = word(v.page, kvm_bindings.x86_64.RUN_IO_COUNT, 4)?.to_u32()
-    let at = word(v.page, kvm_bindings.x86_64.RUN_IO_DATA_OFFSET, 8)?
+priv fn io(v: Vcpu, h: Head) -> Step from { v } needs { vmm_sys.Os } fails { BadExit } {
+    let direction = word(h, kvm_bindings.x86_64.RUN_IO_DIRECTION, 1)?.to_u8()
+    let width = word(h, kvm_bindings.x86_64.RUN_IO_SIZE, 1)?.to_u8()
+    let port = word(h, kvm_bindings.x86_64.RUN_IO_PORT, 2)?.to_u16()
+    let count = word(h, kvm_bindings.x86_64.RUN_IO_COUNT, 4)?.to_u32()
+    let at = word(h, kvm_bindings.x86_64.RUN_IO_DATA_OFFSET, 8)?
     if direction != kvm_bindings.x86_64.KVM_EXIT_IO_IN && direction != kvm_bindings.x86_64.KVM_EXIT_IO_OUT { fail BadExit { why: .Direction } }
     if width != 1 && width != 2 && width != 4 { fail BadExit { why: .Width } }
     if count == 0 { fail BadExit { why: .Count } }
@@ -72,29 +132,33 @@ priv fn io(v: Vcpu) -> Step from { v } needs { vmm_sys.Os } fails { BadExit } {
     .Owed { event: .IoIn { port, width, count }, reply: Reply { owner: v, at, size } }
 }
 
-priv fn mmio(v: Vcpu) -> Step from { v } needs { vmm_sys.Os } fails { BadExit } {
-    let addr = word(v.page, kvm_bindings.x86_64.RUN_MMIO_PHYS_ADDR, 8)?
-    let len = word(v.page, kvm_bindings.x86_64.RUN_MMIO_LEN, 4)?
+priv fn mmio(v: Vcpu, h: Head) -> Step from { v } needs { vmm_sys.Os } fails { BadExit } {
+    let addr = word(h, kvm_bindings.x86_64.RUN_MMIO_PHYS_ADDR, 8)?
+    let len = word(h, kvm_bindings.x86_64.RUN_MMIO_LEN, 4)?
     if len == 0 || len > 8 { fail BadExit { why: .MmioLen } }
-    if word(v.page, kvm_bindings.x86_64.RUN_MMIO_IS_WRITE, 1)? != 0 {
-        return .Done { event: .MmioWrite { addr, data: copy(v.page, kvm_bindings.x86_64.RUN_MMIO_DATA, len)? } }
+    if word(h, kvm_bindings.x86_64.RUN_MMIO_IS_WRITE, 1)? != 0 {
+        // The data is in the head already.
+        let from = kvm_bindings.x86_64.RUN_MMIO_DATA
+        if from + len > h.len { fail BadExit { why: .Truncated } }
+        return .Done { event: .MmioWrite { addr, data: Data.of(h.bytes[from..from + len]) } }
     }
     .Owed { event: .MmioRead { addr, len: len.to_u32() }, reply: Reply { owner: v, at: kvm_bindings.x86_64.RUN_MMIO_DATA, size: len } }
 }
 
 /// Reads the exit the last run left in the page.
 priv fn read_exit(v: Vcpu) -> Step from { v } needs { vmm_sys.Os } fails { BadExit } {
-    let reason = word(v.page, kvm_bindings.x86_64.RUN_EXIT_REASON, 4)?.to_u32()
-    if reason == kvm_bindings.x86_64.KVM_EXIT_IO { return io(v)? }
-    if reason == kvm_bindings.x86_64.KVM_EXIT_MMIO { return mmio(v)? }
+    let h = head(v.page)?
+    let reason = word(h, kvm_bindings.x86_64.RUN_EXIT_REASON, 4)?.to_u32()
+    if reason == kvm_bindings.x86_64.KVM_EXIT_IO { return io(v, h)? }
+    if reason == kvm_bindings.x86_64.KVM_EXIT_MMIO { return mmio(v, h)? }
     if reason == kvm_bindings.x86_64.KVM_EXIT_HLT { return .Done { event: .Halt } }
     if reason == kvm_bindings.x86_64.KVM_EXIT_SHUTDOWN { return .Done { event: .Shutdown } }
     if reason == kvm_bindings.x86_64.KVM_EXIT_INTR { return .Done { event: .Interrupted } }
     if reason == kvm_bindings.x86_64.KVM_EXIT_FAIL_ENTRY {
-        return .Done { event: .FailEntry { reason: word(v.page, kvm_bindings.x86_64.RUN_FAIL_REASON, 8)?, cpu: word(v.page, kvm_bindings.x86_64.RUN_FAIL_CPU, 4)?.to_u32() } }
+        return .Done { event: .FailEntry { reason: word(h, kvm_bindings.x86_64.RUN_FAIL_REASON, 8)?, cpu: word(h, kvm_bindings.x86_64.RUN_FAIL_CPU, 4)?.to_u32() } }
     }
     if reason == kvm_bindings.x86_64.KVM_EXIT_INTERNAL_ERROR {
-        return .Done { event: .InternalError { suberror: word(v.page, kvm_bindings.x86_64.RUN_INTERNAL_SUBERROR, 4)?.to_u32() } }
+        return .Done { event: .InternalError { suberror: word(h, kvm_bindings.x86_64.RUN_INTERNAL_SUBERROR, 4)?.to_u32() } }
     }
     .Done { event: .Unknown { reason } }
 }

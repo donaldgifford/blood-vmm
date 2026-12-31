@@ -1,0 +1,8 @@
+namespace consumer
+
+// A pool built by hand could have no gap to give, or gaps that are held.
+pub fn forge_addresses() -> u64 {
+    let none = std.BTreeMap.new<u64, u64>()
+    let a = vm_allocator.Addresses { base: 0, last: 0xFFF, held: none, up: std.BTreeMap.new<u64, u64>(), down: std.BTreeMap.new<u64, u64>() }
+    a.count()
+}

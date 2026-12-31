@@ -1,0 +1,326 @@
+namespace vm_allocator
+
+/// The base an allocation got, or `MAX` when it was refused.
+priv fn at(mut a: Addresses, len: u64, align: u64, policy: Policy) -> u64 {
+    try { a.allocate(len, align, policy)?.base } catch { Refused { .. } => MAX }
+}
+
+priv fn refused(mut a: Addresses, len: u64, align: u64, policy: Policy) -> Option<Why> {
+    try { let _ = a.allocate(len, align, policy)?; .None } catch { Refused { why } => .Some(why) }
+}
+
+priv fn pool_refused(base: u64, len: u64) -> Option<Why> {
+    try { let _ = Addresses.new(base, len)?; .None } catch { Refused { why } => .Some(why) }
+}
+
+priv fn free_refused(mut a: Addresses, base: u64, len: u64) -> Option<Why> {
+    try { a.free(Range { base, len })?; .None } catch { Refused { why } => .Some(why) }
+}
+
+/// The held ranges as `base+len` joined by spaces, in hex.
+priv fn shape(a: Addresses) -> str {
+    let out = ""
+    for r in a.held() { out = if out.len() == 0 { "${r.base}+${r.len}" } else { "$out ${r.base}+${r.len}" } }
+    out
+}
+
+/// A held range or a free gap.
+@derive(Copy)
+priv struct Piece { base: u64, last: u64, free: bool }
+
+/// True when the held ranges and the free gaps cover the pool exactly once
+/// in order, no two gaps touch, and the two gap trees hold the same gaps.
+priv fn sound(a: Addresses) -> bool {
+    let pieces: Vec<Piece> = []
+    a.held.for_each({ base: u64, len: u64 => pieces.push(Piece { base, last: base + (len - 1), free: false }) })
+    let mirrored = true
+    a.up.for_each({ last: u64, base: u64 =>
+        pieces.push(Piece { base, last, free: true })
+        if a.down.get_cloned(MAX - last) != .Some(base) { mirrored = false }
+    })
+    if !mirrored || a.down.len() != a.up.len() || pieces.len() == 0 { return false }
+    pieces.sort_by_key({ p: Piece => p.base })
+    if pieces[0].base != a.base || pieces[pieces.len() - 1].last != a.last { return false }
+    for i in 0..pieces.len() {
+        if pieces[i].last < pieces[i].base { return false }
+        if i > 0 {
+            let before = pieces[i - 1]
+            if before.last == MAX || before.last + 1 != pieces[i].base { return false }
+            if before.free && pieces[i].free { return false }
+        }
+    }
+    true
+}
+
+// ─── Addresses ──────────────────────────────────────────────────────
+
+test "a pool needs a length and must end at or below the last address" {
+    assert pool_refused(0x1000, 0) == .Some(.Empty)
+    assert pool_refused(MAX, 2) == .Some(.Wraps)
+    assert pool_refused(MAX, 1) == .None
+    assert pool_refused(1, MAX) == .None
+    assert pool_refused(2, MAX) == .Some(.Wraps)
+}
+
+test "first fit takes the lowest aligned base and packs upward" {
+    let a = Addresses.new(0x1000, 0x10000)?
+    assert at(mut a, 0x100, 1, .First) == 0x1000
+    assert at(mut a, 0x1000, 0x1000, .First) == 0x2000
+    // The hole left below 0x2000 is used by a request that fits it.
+    assert at(mut a, 0x100, 0x100, .First) == 0x1100
+    assert at(mut a, 0xE00, 0x200, .First) == 0x1200
+    // The hole is full now.
+    assert at(mut a, 1, 1, .First) == 0x3000
+    assert a.count() == 5
+    assert shape(a) == "4096+256 4352+256 4608+3584 8192+4096 12288+1"
+    assert sound(a)
+}
+
+test "last fit takes the highest aligned base and packs downward" {
+    let a = Addresses.new(0x1000, 0x10000)?
+    assert at(mut a, 0x100, 1, .Last) == 0x10F00
+    assert at(mut a, 0x1000, 0x1000, .Last) == 0xF000
+    // Between the two: 0x10000..0x10F00.
+    assert at(mut a, 0x100, 0x100, .Last) == 0x10E00
+    assert at(mut a, 0xE00, 0x200, .Last) == 0x10000
+    assert at(mut a, 1, 1, .Last) == 0xEFFF
+    assert sound(a)
+}
+
+test "an exact request is held where asked or refused with the reason" {
+    let a = Addresses.new(0x1000, 0x1000)?
+    assert at(mut a, 0x100, 0x100, .Exact { base: 0x1800 }) == 0x1800
+    assert refused(mut a, 0x100, 0x100, .Exact { base: 0x1880 }) == .Some(.Align)
+    assert refused(mut a, 0x100, 1, .Exact { base: 0x1880 }) == .Some(.Overlaps)
+    assert refused(mut a, 0x101, 1, .Exact { base: 0x1700 }) == .Some(.Overlaps)
+    assert refused(mut a, 0x100, 1, .Exact { base: 0x18FF }) == .Some(.Overlaps)
+    assert refused(mut a, 0x300, 1, .Exact { base: 0x1700 }) == .Some(.Overlaps)
+    // Adjacent on each side is fine.
+    assert at(mut a, 0x100, 1, .Exact { base: 0x1700 }) == 0x1700
+    assert at(mut a, 0x100, 1, .Exact { base: 0x1900 }) == 0x1900
+    assert refused(mut a, 1, 1, .Exact { base: 0xFFF }) == .Some(.Outside)
+    assert refused(mut a, 1, 1, .Exact { base: 0x2000 }) == .Some(.Outside)
+    assert refused(mut a, 2, 1, .Exact { base: 0x1FFF }) == .Some(.Outside)
+    assert at(mut a, 1, 1, .Exact { base: 0x1FFF }) == 0x1FFF
+    assert at(mut a, 1, 1, .Exact { base: 0x1000 }) == 0x1000
+    assert refused(mut a, 2, 1, .Exact { base: MAX }) == .Some(.Wraps)
+    assert a.count() == 5
+    assert sound(a)
+}
+
+test "a refused request changes nothing" {
+    let a = Addresses.new(0x1000, 0x1000)?
+    assert at(mut a, 0x800, 1, .First) == 0x1000
+    let before = shape(a)
+    assert refused(mut a, 0, 1, .First) == .Some(.Empty)
+    assert refused(mut a, 1, 0, .First) == .Some(.Align)
+    assert refused(mut a, 1, 3, .First) == .Some(.Align)
+    assert refused(mut a, 1, 6, .Last) == .Some(.Align)
+    assert refused(mut a, 0x801, 1, .First) == .Some(.NoRoom)
+    assert refused(mut a, 0x801, 1, .Last) == .Some(.NoRoom)
+    // Room for the length, and none at that alignment.
+    assert refused(mut a, 0x800, 0x1000, .First) == .Some(.NoRoom)
+    assert refused(mut a, 0x800, 0x1000, .Last) == .Some(.NoRoom)
+    assert shape(a) == before
+    assert at(mut a, 0x800, 0x800, .Last) == 0x1800
+    assert refused(mut a, 1, 1, .First) == .Some(.NoRoom)
+    assert refused(mut a, 1, 1, .Last) == .Some(.NoRoom)
+}
+
+test "a freed range can be held again and only a held range can be freed" {
+    let a = Addresses.new(0, 0x3000)?
+    let low = a.allocate(0x1000, 0x1000, .First)?
+    let mid = a.allocate(0x1000, 0x1000, .First)?
+    let top = a.allocate(0x1000, 0x1000, .First)?
+    assert refused(mut a, 1, 1, .First) == .Some(.NoRoom)
+    a.free(mid)?
+    assert a.count() == 2
+    // Part of a range, a range that spans two, and a freed one.
+    assert free_refused(mut a, 0, 0x800) == .Some(.NotHeld)
+    assert free_refused(mut a, 0x800, 0x800) == .Some(.NotHeld)
+    assert free_refused(mut a, 0, 0x3000) == .Some(.NotHeld)
+    assert free_refused(mut a, 0x1000, 0x1000) == .Some(.NotHeld)
+    assert a.count() == 2
+    assert at(mut a, 0x1000, 1, .Last) == 0x1000
+    a.free(low)?
+    a.free(top)?
+    assert shape(a) == "4096+4096"
+    assert at(mut a, 0x1000, 1, .First) == 0
+    assert at(mut a, 0x1000, 1, .First) == 0x2000
+    assert sound(a)
+}
+
+test "a pool that ends at the last address is filled without wrapping" {
+    let a = Addresses.new(MAX - 0xFFF, 0x1000)?
+    assert at(mut a, 0x800, 0x800, .Last) == MAX - 0x7FF
+    assert at(mut a, 0x800, 1, .First) == MAX - 0xFFF
+    assert refused(mut a, 1, 1, .First) == .Some(.NoRoom)
+    assert refused(mut a, 1, 1, .Last) == .Some(.NoRoom)
+    // No aligned base is left below the top: rounding up would wrap.
+    let b = Addresses.new(MAX - 0xFFE, 0xFFF)?
+    assert refused(mut b, 1, 0x1000, .First) == .Some(.NoRoom)
+    assert refused(mut b, 1, 0x1000, .Last) == .Some(.NoRoom)
+    assert at(mut b, 0xFFF, 1, .First) == MAX - 0xFFE
+    assert sound(b)
+}
+
+test "a pool that starts at zero is filled from both ends" {
+    let a = Addresses.new(0, 0x100)?
+    assert at(mut a, 0x10, 0x10, .Exact { base: 0 }) == 0
+    assert at(mut a, 0x10, 0x10, .Last) == 0xF0
+    // 0x10..0xF0 is free. An aligned base leaves a hole below it.
+    assert refused(mut a, 0xE0, 0x20, .First) == .Some(.NoRoom)
+    assert at(mut a, 0xC0, 0x20, .First) == 0x20
+    assert at(mut a, 0x10, 1, .Last) == 0xE0
+    assert at(mut a, 0x10, 1, .Last) == 0x10
+    assert refused(mut a, 1, 1, .First) == .Some(.NoRoom)
+    assert sound(a)
+}
+
+test "mixed requests never overlap and every held range can be freed" {
+    let a = Addresses.new(0x4000, 0x40000)?
+    let got: Vec<Range> = []
+    let seed: u64 = 12345
+    for n in 0..400u64 {
+        seed = (seed * 1103515245 + 12345) % 0x80000000
+        let len = 1 + seed % 0x900
+        let align = [1u64, 0x10, 0x100, 0x1000][(seed / 7) % 4]
+        let policy: Policy = if n % 3 == 0 { .First } else if n % 3 == 1 { .Last } else { .Exact { base: 0x4000 + (seed % 0x400) * 0x100 } }
+        let r: Option<Range> = try { .Some(a.allocate(len, align, policy)?) } catch { Refused { .. } => .None }
+        match r { .Some(held) => got.push(held), .None => () }
+        assert sound(a)
+        // Give one back now and then, so that holes form.
+        if n % 5 == 4 && got.len() > 0 {
+            let back = got.swap_remove((seed / 13) % got.len())?
+            a.free(back)?
+        }
+    }
+    assert a.count() == got.len()
+    assert a.count() > 20
+    for r in got {
+        a.free(r)?
+    }
+    assert a.count() == 0
+    assert at(mut a, 0x40000, 0x4000, .First) == 0x4000
+}
+
+test "freed neighbours join into one gap, whichever is freed last" {
+    let a = Addresses.new(0, 0x4000)?
+    let r0 = a.allocate(0x1000, 1, .First)?
+    let r1 = a.allocate(0x1000, 1, .First)?
+    let r2 = a.allocate(0x1000, 1, .First)?
+    let r3 = a.allocate(0x1000, 1, .First)?
+    // The middle last: it joins a gap on each side.
+    a.free(r0)?
+    a.free(r2)?
+    assert refused(mut a, 0x2000, 1, .First) == .Some(.NoRoom)
+    a.free(r1)?
+    assert sound(a)
+    assert at(mut a, 0x3000, 1, .Exact { base: 0 }) == 0
+    a.free(Range { base: 0, len: 0x3000 })?
+    // The top last: it joins the gap below and the end of the pool.
+    a.free(r3)?
+    assert a.up.len() == 1
+    assert sound(a)
+    assert at(mut a, 0x4000, 0x4000, .Last) == 0
+    assert a.up.len() == 0
+    assert sound(a)
+}
+
+test "twenty thousand ranges are held, freed in a comb and held again" {
+    let n: u64 = 20000
+    let a = Addresses.new(0x100000, n * 0x1000)?
+    let got: Vec<Range> = []
+    for i in 0..n {
+        let policy: Policy = if i % 2 == 0 { .First } else { .Last }
+        got.push(a.allocate(0x1000, 0x1000, policy)?)
+    }
+    assert refused(mut a, 1, 1, .First) == .Some(.NoRoom)
+    // Free every other range by position, so that no two gaps can join.
+    let comb: Vec<Range> = []
+    for r in got { if (r.base / 0x1000) % 2 == 0 { comb.push(r) } }
+    for r in comb { a.free(r)? }
+    assert a.count() == n / 2
+    assert a.up.len() == n / 2
+    assert sound(a)
+    // No gap fits two pages, from either end.
+    assert refused(mut a, 0x2000, 1, .First) == .Some(.NoRoom)
+    assert refused(mut a, 0x2000, 1, .Last) == .Some(.NoRoom)
+    for r in comb { assert at(mut a, r.len, 1, .Exact { base: r.base }) == r.base }
+    assert a.count() == n
+    assert a.up.len() == 0
+    for r in a.held() { a.free(r)? }
+    assert a.count() == 0
+    assert a.up.len() == 1
+    assert sound(a)
+}
+
+// ─── IDs ────────────────────────────────────────────────────────────
+
+priv fn id_or(mut s: Ids, none: u32) -> u32 { try { s.allocate()? } catch { Refused { .. } => none } }
+
+priv fn id_refused(mut s: Ids, id: u32) -> Option<Why> {
+    try { s.free(id)?; .None } catch { Refused { why } => .Some(why) }
+}
+
+test "IDs come out lowest first and run out at the last" {
+    let s = Ids.new(5, 7)?
+    assert s.count() == 0
+    assert id_or(mut s, 99) == 5
+    assert id_or(mut s, 99) == 6
+    assert id_or(mut s, 99) == 7
+    assert id_or(mut s, 99) == 99
+    assert s.count() == 3
+}
+
+test "a freed ID is the next one out, lowest first" {
+    let s = Ids.new(0, 9)?
+    for _ in 0..6 { let _ = s.allocate()? }
+    s.free(4)?
+    s.free(1)?
+    s.free(3)?
+    assert s.count() == 3
+    assert id_or(mut s, 99) == 1
+    assert id_or(mut s, 99) == 3
+    assert id_or(mut s, 99) == 4
+    assert id_or(mut s, 99) == 6
+    assert s.count() == 7
+}
+
+test "only a held ID can be freed" {
+    let s = Ids.new(5, 9)?
+    assert id_refused(mut s, 5) == .Some(.NotHeld)
+    let _ = s.allocate()?
+    let _ = s.allocate()?
+    assert id_refused(mut s, 4) == .Some(.NotHeld)
+    assert id_refused(mut s, 7) == .Some(.NotHeld)
+    assert id_refused(mut s, 6) == .None
+    assert id_refused(mut s, 6) == .Some(.NotHeld)
+    assert s.count() == 1
+}
+
+test "a hundred thousand IDs are held, half freed and held again in order" {
+    let s = Ids.new(0, 99999)?
+    for i in 0..100000u32 { assert id_or(mut s, 0xFFFFFFFF) == i }
+    assert id_or(mut s, 0xFFFFFFFF) == 0xFFFFFFFF
+    // Free the odd ones from the top down.
+    for k in 0..50000u32 { s.free(99999 - 2 * k)? }
+    assert s.count() == 50000
+    for k in 0..50000u32 { assert id_or(mut s, 0xFFFFFFFF) == 2 * k + 1 }
+    assert s.count() == 100000
+}
+
+test "an ID pool may be one ID, may reach the highest ID and may not be empty" {
+    assert (try { let _ = Ids.new(3, 2)?; false } catch { Refused { why } => why == .Empty })
+    let one = Ids.new(3, 3)?
+    assert id_or(mut one, 99) == 3
+    assert id_or(mut one, 99) == 99
+    one.free(3)?
+    assert id_or(mut one, 99) == 3
+    let top = Ids.new(0xFFFFFFFE, 0xFFFFFFFF)?
+    assert id_or(mut top, 0) == 0xFFFFFFFE
+    assert id_or(mut top, 0) == 0xFFFFFFFF
+    assert id_or(mut top, 0) == 0
+    assert id_refused(mut top, 0xFFFFFFFF) == .None
+    assert top.count() == 1
+}

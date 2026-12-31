@@ -1,0 +1,7 @@
+# case diagnostic [text the diagnostic must contain]. See ../kvm/cases.txt.
+accepted ok
+forge_addresses privacy_violation
+forge_ids privacy_violation
+read_pool_end sealed_field_read `last` is private
+rewind_ids sealed_field_write fresh is sealed to its own package
+skip_overlap_check unbound_name vm_allocator.fit_low

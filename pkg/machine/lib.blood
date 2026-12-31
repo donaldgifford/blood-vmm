@@ -108,11 +108,14 @@ priv fn started(mut v: kvm.Vcpu, start: x86_64.Start, buses: Buses, control: Con
 /// One vCPU from creation to close. A failure to close is reported only
 /// when nothing failed before it.
 priv fn run_vcpu(b: Board, k: kvm.Kvm, id: u32, start: x86_64.Start, buses: Buses, control: Control) -> Outcome needs { kvm.Host, vmm_sys.Os, vm_device.Devices } fails { std.os.Errno, kvm.BadExit } {
-    let v = b.vm.create_vcpu(k, id)?
+    // The session is marked over on every way out, including the ones
+    // before the guest is first entered, so that no thread waits for it.
+    let v = try { b.vm.create_vcpu(k, id)? } catch { std.os.Errno { code } => { ended(control); fail std.os.Errno { code } } }
     let outcome = try { started(mut v, start, buses, control)? } catch {
-        std.os.Errno { code } => { let _ = v.close(); fail std.os.Errno { code } }
-        kvm.BadExit { why } => { let _ = v.close(); fail kvm.BadExit { why } }
+        std.os.Errno { code } => { let _ = v.close(); ended(control); fail std.os.Errno { code } }
+        kvm.BadExit { why } => { let _ = v.close(); ended(control); fail kvm.BadExit { why } }
     }
+    ended(control)
     let closed = v.close()
     if closed != 0 { fail std.os.Errno { code: closed } }
     outcome

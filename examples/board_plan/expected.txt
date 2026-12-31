@@ -1,0 +1,9 @@
+rtc base=3489693696 len=4096 line=5
+net base=3489660928 len=512 line=6
+disk base=3489665024 len=512 line=7
+rng refused=line:no_room
+rtc2 refused=window:overlaps
+windows=3 lines=3 on_bus=3
+held base=3489660928 last=3489661439 device=2
+held base=3489665024 last=3489665535 device=3
+held base=3489693696 last=3489697791 device=1

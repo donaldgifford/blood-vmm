@@ -41,7 +41,7 @@ created: 2026-12-24
 
 Run twelve experiments, P00–P11, that show what Blood can do at the Linux and KVM boundary. Each result updates a capability in [INV-0005](../investigation/0005-classify-each-package-as-pure-blood-or-wrapped.md), which decides whether a package is pure Blood or needs a wrapper. The first integration target is a one-vCPU guest that writes a byte and halts.
 
-P00 to P08, P04b and P11 have passed. Records are under [docs/evidence](../evidence/README.md), and each lists where the spike differs from its task below. P09 and P10 are open. P12 is a later design spike for Phase 2 of IMPL-0002 and is recorded there. [INV-0001](../investigation/0001-prepare-blood-vmm-for-phase-0.md) and [INV-0003](../investigation/0003-measure-the-linux-x8664-kvm-abi.md) hold partial local observations.
+P00 to P08, P04b and P11 have passed. Records are under [docs/evidence](../evidence/README.md), and each lists where the spike differs from its task below. P09 and P10 are open. P12 and P13 are later design spikes for Phase 2 of IMPL-0002 and are recorded there. [INV-0001](../investigation/0001-prepare-blood-vmm-for-phase-0.md) and [INV-0003](../investigation/0003-measure-the-linux-x8664-kvm-abi.md) hold partial local observations.
 
 <!--docz:objective:end-->
 

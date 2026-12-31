@@ -1,0 +1,13 @@
+namespace consumer
+
+// Correct use: a window for device registers and a line for each device.
+pub fn accepted() -> u64 fails { vm_allocator.Refused } {
+    let windows = vm_allocator.Addresses.new(0xD0000000, 0x10000)?
+    let lines = vm_allocator.Ids.new(5, 23)?
+    let first = windows.allocate(0x200, 0x1000, .First)?
+    let fixed = windows.allocate(0x1000, 0x1000, .Exact { base: 0xD0008000 })?
+    let line = lines.allocate()?
+    windows.free(first)?
+    lines.free(line)?
+    fixed.last() + windows.count() + lines.count() + windows.held().len()
+}

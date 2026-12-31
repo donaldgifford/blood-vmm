@@ -1,0 +1,42 @@
+namespace engines
+
+// What the engines share: the request checks and the fit of a request in
+// one free gap. `vm_allocator` keeps its own copies private.
+
+priv const MAX: u64 = 0xFFFFFFFFFFFFFFFF
+
+/// The checks every engine makes before it looks for room.
+priv fn check(len: u64, align: u64) fails { vm_allocator.Refused } {
+    if len == 0 { fail vm_allocator.Refused { why: .Empty } }
+    if align == 0 || align & (align - 1) != 0 { fail vm_allocator.Refused { why: .Align } }
+}
+
+/// The checks on an exact request that do not depend on what is held.
+/// Returns the last address asked for.
+priv fn check_exact(pool_base: u64, pool_last: u64, base: u64, len: u64, align: u64) -> u64 fails { vm_allocator.Refused } {
+    if base % align != 0 { fail vm_allocator.Refused { why: .Align } }
+    if len - 1 > MAX - base { fail vm_allocator.Refused { why: .Wraps } }
+    let last = base + (len - 1)
+    if base < pool_base || last > pool_last { fail vm_allocator.Refused { why: .Outside } }
+    last
+}
+
+/// The lowest aligned base in `lo..=hi` with room for `len` addresses.
+priv fn fit_low(lo: u64, hi: u64, len: u64, align: u64) -> Option<u64> {
+    let over = lo % align
+    let start = if over == 0 { lo } else {
+        if align - over > MAX - lo { return .None }
+        lo + (align - over)
+    }
+    if start > hi || len - 1 > hi - start { return .None }
+    .Some(start)
+}
+
+/// The highest aligned base in `lo..=hi` with room for `len` addresses.
+priv fn fit_high(lo: u64, hi: u64, len: u64, align: u64) -> Option<u64> {
+    if len - 1 > hi - lo { return .None }
+    let top = hi - (len - 1)
+    let start = top - top % align
+    if start < lo { return .None }
+    .Some(start)
+}

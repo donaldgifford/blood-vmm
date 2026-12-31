@@ -72,6 +72,17 @@ Borrowing across packages, all from `spikes/p04b`:
 - A `Channel` and a struct of `Atomic` fields can each be shared by view with a forked worker.
 - To keep something alive across requests from another thread, own it as a local of one long call and steer that call through a shared control value. Put what is wanted and a request count in one atomic word, and acknowledge by count. `spikes/p12/` has the working shape and `pkg/machine/control.blood` the built one.
 - A struct that holds a `Channel` must be consumed, even when it is not declared `linear`. Give it a `release` that takes it apart and releases the channel, and release it on every path, including after a `?`.
+- Integer arithmetic traps on overflow in both profiles (`integer_overflow`). Compare last addresses, not ends, and write `len - 1 > MAX - base` before any `base + len`. `str` has no `+`: interpolate.
+- Look in std before writing a data structure: `blood map --sig std/btree` lists `BTreeMap` and `BTreeSet`. They walk upward only. For a walk from the top, keep a second tree under a reversed key, as `pkg/vm_allocator/address.blood` does.
+- For a small set that is built once and searched often, a sorted `Vec` with a binary search beat `std.BTreeMap` at every size tried up to 1,024 (`docs/evidence/pkg-06.md`). `pkg/vm_device/bus.blood` has the shape.
+- A fixed array is a local buffer with no allocation: `let buf: [u8; 8] = [0; 8]`, passed as `mut buf[0..n]`. A function cannot return a slice of a field of its argument (`view_escapes`), so copy out through a `mut [u8]` parameter.
+- To wait for another thread, block on a `Channel` and check the state again after each receive. Send on every path that ends what is waited for, including failures before it starts.
+- In `tests/run.sh` a planted defect must compile. Inside the double-quoted `sed` there, `&` is the match and `\&` is a literal ampersand.
+- To stop a `for_each` or `for_each_range` early, `fail` from the closure and catch it around the call. Write the call with no `?`: with one, the compiler reports that nothing can fail.
+- A `match` cannot change what it looks at (`match mut x` is a syntax error). To hold one of several mutable things, give each its own field.
+- A `priv fn Type.name` was not found as a method (`dot_call`) from a test in the same namespace. Write a test-only helper as a plain `priv fn name(x: Type)`.
+- Compare structures before choosing one: `spikes/p13/` runs three allocator engines through the same requests and times them.
+- Writing a private field of another package is `sealed_field_write`, and reading one is `sealed_field_read`.
 - A planted defect that does not compile shows as `refused` tests, not failed ones. In a `sed` expression inside double quotes, `\&` is a literal ampersand and a bare `&` is the match.
 - A value that borrows another cannot be moved into the same call as the value it borrows (`live_view`). End the borrower in one call, then release the lender.
 - A `priv` layer is private to its file, not its package. Put a test-only layer in the test file that provides it.

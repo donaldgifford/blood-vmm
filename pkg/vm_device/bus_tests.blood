@@ -172,3 +172,36 @@ test "an empty bus claims nothing" {
         assert Seen.log() == ""
     }
 }
+
+test "ranges registered in any order are found at each end and refused between" {
+    let b = Bus.new()
+    // 200 ranges of 0x40 addresses every 0x100, registered from the middle outward.
+    for k in 0..200u64 {
+        let i = if k % 2 == 0 { 100 + k / 2 } else { 99 - k / 2 }
+        assert refused(mut b, 0x10000 + i * 0x100, 0x40, (i + 1).to_u32()) == .None
+    }
+    assert b.count() == 200
+    for i in 0..200u64 {
+        let base = 0x10000 + i * 0x100
+        assert found(b, base, 1) == (i + 1) * 0x1000000
+        assert found(b, base + 0x3F, 1) == (i + 1) * 0x1000000 + 0x3F
+        assert found(b, base + 0x3C, 4) == (i + 1) * 0x1000000 + 0x3C
+        // One past the end, across the end, and the address before the range.
+        assert found(b, base + 0x40, 1) == MAX
+        assert found(b, base + 0x3D, 4) == MAX
+        assert found(b, base - 1, 1) == MAX
+    }
+    assert found(b, 0, 1) == MAX
+    assert found(b, MAX, 1) == MAX
+    // A new range overlaps only its neighbours, on either side or both.
+    assert refused(mut b, 0x10000 + 50 * 0x100 + 0x3F, 0x10, 999) == .Some(.Overlaps)
+    assert refused(mut b, 0x10000 + 50 * 0x100 + 0x80, 0x81, 999) == .Some(.Overlaps)
+    assert refused(mut b, 0x10000 + 50 * 0x100 + 0x20, 0x200, 999) == .Some(.Overlaps)
+    assert refused(mut b, 0, MAX, 999) == .Some(.Overlaps)
+    assert b.count() == 200
+    // It fits exactly in the hole between two.
+    assert refused(mut b, 0x10000 + 50 * 0x100 + 0x40, 0xC0, 999) == .None
+    assert found(b, 0x10000 + 50 * 0x100 + 0xFF, 1) == 999 * 0x1000000 + 0xBF
+    assert found(b, 0x10000 + 51 * 0x100, 1) == 52 * 0x1000000
+    assert found(b, 0x10000 + 50 * 0x100 + 0x3F, 1) == 51 * 0x1000000 + 0x3F
+}

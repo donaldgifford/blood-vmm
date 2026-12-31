@@ -1,0 +1,6 @@
+namespace consumer
+
+// Winding the counter back would give out IDs that are still held.
+pub fn rewind_ids(mut s: vm_allocator.Ids) {
+    s.fresh = 0
+}

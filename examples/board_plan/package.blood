@@ -1,0 +1,9 @@
+Package {
+    name: "board_plan"
+    version: "0.1.0"
+    entry: "board_plan.main"
+    deps: [
+        Dep { name: "vm_allocator" },
+        Dep { name: "vm_device" },
+    ]
+}

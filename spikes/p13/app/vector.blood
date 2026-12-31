@@ -1,0 +1,73 @@
+namespace engines
+
+// Engine 1: held ranges in a vector kept in order of base. This is the
+// first version of `vm_allocator`. Every request walks the vector, and an
+// allocation sorts it.
+
+@derive(Copy)
+priv struct Held { base: u64, last: u64 }
+
+pub struct Vector { priv base: u64, priv last: u64, priv held: Vec<Held> }
+
+pub fn Vector.new(base: u64, len: u64) -> Vector { Vector { base, last: base + (len - 1), held: [] } }
+
+priv fn vector_count(a: Vector) -> u64 { a.held.len() }
+
+/// The `i`th free gap as its first and last address, or `.None` when it
+/// is empty.
+priv fn gap(a: Vector, i: u64) -> Option<(u64, u64)> {
+    let lo = if i == 0 { a.base } else {
+        let before = a.held[i - 1].last
+        if before == a.last { return .None }
+        before + 1
+    }
+    if i == a.held.len() { return .Some((lo, a.last)) }
+    if a.held[i].base == lo { return .None }
+    .Some((lo, a.held[i].base - 1))
+}
+
+priv fn vector_low(a: Vector, len: u64, align: u64) -> u64 fails { vm_allocator.Refused } {
+    for i in 0..(a.held.len() + 1) {
+        match gap(a, i) {
+            .Some((lo, hi)) => match fit_low(lo, hi, len, align) { .Some(at) => return at, .None => () }
+            .None => ()
+        }
+    }
+    fail vm_allocator.Refused { why: .NoRoom }
+}
+
+priv fn vector_high(a: Vector, len: u64, align: u64) -> u64 fails { vm_allocator.Refused } {
+    let n = a.held.len() + 1
+    for k in 0..n {
+        match gap(a, n - 1 - k) {
+            .Some((lo, hi)) => match fit_high(lo, hi, len, align) { .Some(at) => return at, .None => () }
+            .None => ()
+        }
+    }
+    fail vm_allocator.Refused { why: .NoRoom }
+}
+
+pub fn Vector.allocate(mut a: Vector, len: u64, align: u64, policy: vm_allocator.Policy) -> u64 fails { vm_allocator.Refused } {
+    check(len, align)?
+    let base = match policy {
+        .Exact { base } => {
+            let last = check_exact(a.base, a.last, base, len, align)?
+            for r in a.held {
+                if base <= r.last && r.base <= last { fail vm_allocator.Refused { why: .Overlaps } }
+            }
+            base
+        }
+        .First => vector_low(a, len, align)?
+        .Last => vector_high(a, len, align)?
+    }
+    a.held.push(Held { base, last: base + (len - 1) })
+    a.held.sort_by_key({ h: Held => h.base })
+    base
+}
+
+pub fn Vector.free(mut a: Vector, base: u64, len: u64) fails { vm_allocator.Refused } {
+    let kept: Vec<Held> = []
+    for h in a.held { if h.base != base || h.last - h.base != len - 1 { kept.push(h) } }
+    if len == 0 || kept.len() == a.held.len() { fail vm_allocator.Refused { why: .NotHeld } }
+    a.held = kept
+}

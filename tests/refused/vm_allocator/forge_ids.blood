@@ -1,0 +1,7 @@
+namespace consumer
+
+// A pool built by hand could give out an ID above its last.
+pub fn forge_ids() -> u64 {
+    let s = vm_allocator.Ids { first: 5, last: 7, fresh: 100, freed: std.BTreeSet.new<u32>() }
+    s.count()
+}

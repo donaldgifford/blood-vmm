@@ -1,0 +1,214 @@
+namespace vm_allocator
+
+// Hands out address ranges and ID numbers that do not collide. A machine
+// builder uses it to place device windows and to pick interrupt lines. It
+// knows nothing about KVM, guest memory or a bus.
+
+priv const MAX: u64 = 0xFFFFFFFFFFFFFFFF
+
+/// Why a request was refused.
+@derive(Copy, Eq, Show)
+pub enum Why {
+    /// A length of zero, or a pool with nothing in it.
+    Empty
+    /// The range would run past the last address there is.
+    Wraps
+    /// The alignment is not a power of two, or an exact base is not aligned.
+    Align
+    /// An exact range does not lie inside the pool.
+    Outside
+    /// An exact range overlaps one that is held.
+    Overlaps
+    /// Nothing that fits is free.
+    NoRoom
+    /// The range or ID being freed is not held.
+    NotHeld
+}
+
+@derive(Copy, Eq, Show)
+pub struct Refused { pub why: Why }
+
+/// `len` addresses from `base`. `len` is never zero in a range an allocator
+/// returned.
+@derive(Copy, Eq, Show)
+pub struct Range { pub base: u64, pub len: u64 }
+
+/// The last address in the range.
+pub fn Range.last(r: Range) -> u64 { r.base + (r.len - 1) }
+
+/// Where in the pool to look.
+@derive(Copy, Eq, Show)
+pub enum Policy {
+    /// The lowest base that fits.
+    First
+    /// The highest base that fits.
+    Last
+    /// This base and no other.
+    Exact { base: u64 }
+}
+
+/// A pool of addresses and the ranges held from it. Held ranges never
+/// overlap and never leave the pool.
+///
+/// Every address in the pool is in exactly one held range or one free gap,
+/// and no two gaps touch. Both are kept in ordered trees, as rust-vmm's
+/// vm-allocator keeps free and allocated nodes in its interval tree. An
+/// exact request and a free cost a few lookups whatever the pool holds. A
+/// first or last fit walks gaps from one end until one fits.
+pub struct Addresses {
+    priv base: u64
+    priv last: u64
+    /// Held ranges: base to length.
+    priv held: std.BTreeMap<u64, u64>
+    /// Free gaps in rising order: last address to base. The gap that
+    /// contains an address is the first whose key is at or above it.
+    priv up: std.BTreeMap<u64, u64>
+    /// The same gaps in falling order: `MAX - last` to base. The tree
+    /// walks one way only, and a last fit starts from the top.
+    priv down: std.BTreeMap<u64, u64>
+}
+
+/// A pool of `len` addresses from `base`, with nothing held.
+pub fn Addresses.new(base: u64, len: u64) -> Addresses fails { Refused } {
+    if len == 0 { fail Refused { why: .Empty } }
+    // The last address must exist: base + len may equal 2^64 and no more.
+    if len - 1 > MAX - base { fail Refused { why: .Wraps } }
+    let a = Addresses { base, last: base + (len - 1), held: std.BTreeMap.new<u64, u64>(), up: std.BTreeMap.new<u64, u64>(), down: std.BTreeMap.new<u64, u64>() }
+    add_gap(mut a, base, a.last)
+    a
+}
+
+/// How many ranges are held.
+pub fn Addresses.count(a: Addresses) -> u64 { a.held.len() }
+
+/// The held ranges, in order of base.
+pub fn Addresses.held(a: Addresses) -> Vec<Range> {
+    let out: Vec<Range> = []
+    a.held.for_each({ base: u64, len: u64 => out.push(Range { base, len }) })
+    out
+}
+
+priv fn add_gap(mut a: Addresses, base: u64, last: u64) {
+    a.up.insert(last, base)
+    a.down.insert(MAX - last, base)
+}
+
+priv fn drop_gap(mut a: Addresses, last: u64) {
+    let _ = a.up.remove(last)
+    let _ = a.down.remove(MAX - last)
+}
+
+/// A free gap, as its first and last address.
+@derive(Copy)
+priv struct Gap { base: u64, last: u64 }
+
+/// A place for a request: the base it gets and the gap that base is in.
+@derive(Copy)
+priv struct Spot { at: u64, gap: Gap }
+
+/// The gap that contains `addr`, or `.None` when `addr` is held or
+/// outside the pool. It is the first gap that ends at or above `addr`, when
+/// that gap also starts at or below it.
+priv fn gap_at(a: Addresses, addr: u64) -> Option<Gap> {
+    try {
+        // The walk stops at its first entry. A closure passed straight to
+        // the call fails through it, with no `?` on the call.
+        a.up.for_each_range(.Included { value: addr }, .Unbounded, { last: u64, base: u64 => fail Gap { base, last } })
+        .None
+    } catch { Gap { base, last } => if base <= addr { .Some(Gap { base, last }) } else { .None } }
+}
+
+/// The lowest aligned base in `lo..=hi` with room for `len` addresses.
+priv fn fit_low(lo: u64, hi: u64, len: u64, align: u64) -> Option<u64> {
+    let over = lo % align
+    let start = if over == 0 { lo } else {
+        if align - over > MAX - lo { return .None }
+        lo + (align - over)
+    }
+    if start > hi || len - 1 > hi - start { return .None }
+    .Some(start)
+}
+
+/// The highest aligned base in `lo..=hi` with room for `len` addresses.
+priv fn fit_high(lo: u64, hi: u64, len: u64, align: u64) -> Option<u64> {
+    if len - 1 > hi - lo { return .None }
+    let top = hi - (len - 1)
+    let start = top - top % align
+    if start < lo { return .None }
+    .Some(start)
+}
+
+priv fn exact(a: Addresses, base: u64, len: u64, align: u64) -> Spot fails { Refused } {
+    if base % align != 0 { fail Refused { why: .Align } }
+    if len - 1 > MAX - base { fail Refused { why: .Wraps } }
+    let last = base + (len - 1)
+    if base < a.base || last > a.last { fail Refused { why: .Outside } }
+    // Free only when one gap holds the first address and the last.
+    match gap_at(a, base) {
+        .Some(gap) => if last <= gap.last { Spot { at: base, gap } } else { fail Refused { why: .Overlaps } }
+        .None => fail Refused { why: .Overlaps }
+    }
+}
+
+/// Walks the gaps upward and stops at the first that fits.
+priv fn lowest(a: Addresses, len: u64, align: u64) -> Spot fails { Refused } {
+    try {
+        a.up.for_each({ last: u64, base: u64 =>
+            match fit_low(base, last, len, align) { .Some(at) => fail Spot { at, gap: Gap { base, last } }, .None => () }
+        })
+    } catch { Spot { at, gap } => return Spot { at, gap } }
+    fail Refused { why: .NoRoom }
+}
+
+/// Walks the gaps downward and stops at the first that fits.
+priv fn highest(a: Addresses, len: u64, align: u64) -> Spot fails { Refused } {
+    try {
+        a.down.for_each({ key: u64, base: u64 =>
+            match fit_high(base, MAX - key, len, align) { .Some(at) => fail Spot { at, gap: Gap { base, last: MAX - key } }, .None => () }
+        })
+    } catch { Spot { at, gap } => return Spot { at, gap } }
+    fail Refused { why: .NoRoom }
+}
+
+/// Holds `len` addresses whose base is a multiple of `align`, which must
+/// be a power of two. Use an `align` of 1 for no alignment. Nothing
+/// changes when the request is refused.
+pub fn Addresses.allocate(mut a: Addresses, len: u64, align: u64, policy: Policy) -> Range fails { Refused } {
+    if len == 0 { fail Refused { why: .Empty } }
+    if align == 0 || align & (align - 1) != 0 { fail Refused { why: .Align } }
+    let spot = match policy {
+        .Exact { base } => exact(a, base, len, align)?
+        .First => lowest(a, len, align)?
+        .Last => highest(a, len, align)?
+    }
+    // Split the gap: what is left below the range and what is left above.
+    let last = spot.at + (len - 1)
+    drop_gap(mut a, spot.gap.last)
+    if spot.gap.base < spot.at { add_gap(mut a, spot.gap.base, spot.at - 1) }
+    if last < spot.gap.last { add_gap(mut a, last + 1, spot.gap.last) }
+    a.held.insert(spot.at, len)
+    Range { base: spot.at, len }
+}
+
+/// Gives back a range exactly as `allocate` returned it. Part of a range,
+/// or a range that is not held, is refused and nothing changes.
+pub fn Addresses.free(mut a: Addresses, r: Range) fails { Refused } {
+    if a.held.get_cloned(r.base) != .Some(r.len) { fail Refused { why: .NotHeld } }
+    let _ = a.held.remove(r.base)
+    // Join the new gap to a gap that ends just below it or starts just above.
+    let base = r.base
+    let last = r.last()
+    if r.base > a.base {
+        match a.up.get_cloned(r.base - 1) {
+            .Some(below) => { drop_gap(mut a, r.base - 1); base = below }
+            .None => ()
+        }
+    }
+    if r.last() < a.last {
+        match gap_at(a, r.last() + 1) {
+            .Some(above) => { drop_gap(mut a, above.last); last = above.last }
+            .None => ()
+        }
+    }
+    add_gap(mut a, base, last)
+}

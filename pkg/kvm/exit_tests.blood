@@ -160,7 +160,7 @@ test "exit: port output carries its byte" {
             let puts = io_record(kvm_bindings.x86_64.KVM_EXIT_IO_OUT, 1, 0xE9, 1, DATA_AT)
             puts.push(put(DATA_AT, 1, 0x42))
             let got = parse(PAGE_LEN, puts, false)?
-            assert got.event == .Some(.IoOut { port: 0xE9, width: 1, count: 1, data: [0x42] })
+            assert got.event == .Some(.IoOut { port: 0xE9, width: 1, count: 1, data: Data.of([0x42]) })
             assert got.owed == 0
             assert clean_page()
         }
@@ -173,7 +173,7 @@ test "exit: repeated wide output copies width times count bytes" {
             let puts = io_record(kvm_bindings.x86_64.KVM_EXIT_IO_OUT, 2, 0x1F0, 3, DATA_AT)
             puts.push(put(DATA_AT, 6, 0x060504030201))
             let got = parse(PAGE_LEN, puts, false)?
-            assert got.event == .Some(.IoOut { port: 0x1F0, width: 2, count: 3, data: [1, 2, 3, 4, 5, 6] })
+            assert got.event == .Some(.IoOut { port: 0x1F0, width: 2, count: 3, data: Data.of([1, 2, 3, 4, 5, 6]) })
         }
     }
 }
@@ -205,7 +205,7 @@ test "exit: MMIO write carries its bytes" {
     provide { vmm_sys.Ledger.Memory } {
         provide { vmm_sys.Os.Fake } {
             let got = parse(PAGE_LEN, mmio_record(0xFEE00000, 4, 1, 0x44332211), false)?
-            assert got.event == .Some(.MmioWrite { addr: 0xFEE00000, data: [0x11, 0x22, 0x33, 0x44] })
+            assert got.event == .Some(.MmioWrite { addr: 0xFEE00000, data: Data.of([0x11, 0x22, 0x33, 0x44]) })
         }
     }
 }
@@ -303,4 +303,52 @@ test "exit: MMIO lengths zero and nine are refused" {
             assert refused(PAGE_LEN, mmio_record(0x1000, 8, 1, 0))? == .None
         }
     }
+}
+
+test "exit: a string output longer than eight bytes is carried whole" {
+    provide { vmm_sys.Ledger.Memory } {
+        provide { vmm_sys.Os.Fake } {
+            let puts = io_record(kvm_bindings.x86_64.KVM_EXIT_IO_OUT, 4, 0x1F0, 3, DATA_AT)
+            puts.push(put(DATA_AT, 8, 0x0807060504030201))
+            puts.push(put(DATA_AT + 8, 4, 0x0C0B0A09))
+            let got = parse(PAGE_LEN, puts, false)?
+            assert got.event == .Some(.IoOut { port: 0x1F0, width: 4, count: 3, data: Data.of([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]) })
+            // Eight bytes exactly are held in place, and nine are not.
+            let eight = io_record(kvm_bindings.x86_64.KVM_EXIT_IO_OUT, 4, 0x1F0, 2, DATA_AT)
+            eight.push(put(DATA_AT, 8, 0x0807060504030201))
+            assert parse(PAGE_LEN, eight, false)?.event == .Some(.IoOut { port: 0x1F0, width: 4, count: 2, data: Data.of([1, 2, 3, 4, 5, 6, 7, 8]) })
+            let nine = io_record(kvm_bindings.x86_64.KVM_EXIT_IO_OUT, 1, 0x1F0, 9, DATA_AT)
+            nine.push(put(DATA_AT, 8, 0x0807060504030201))
+            nine.push(put(DATA_AT + 8, 1, 9))
+            assert parse(PAGE_LEN, nine, false)?.event == .Some(.IoOut { port: 0x1F0, width: 1, count: 9, data: Data.of([1, 2, 3, 4, 5, 6, 7, 8, 9]) })
+            assert clean_page()
+        }
+    }
+}
+
+test "exit: data is read in pieces and not past its end" {
+    for n in [0u64, 1, 5, 8, 9, 12] {
+        let bytes: Vec<u8> = []
+        for i in 0..n { bytes.push((i + 1).to_u8()) }
+        let d = Data.of(bytes)
+        assert d.len() == n
+        let all: Vec<u8> = std.Vec.zeroed_u8(n)
+        assert d.read(0, mut all[0..n])
+        assert all == bytes
+        // The last byte alone, an empty piece at the end, and each way past it.
+        let one: Vec<u8> = [0xEE, 0xEE]
+        if n > 0 {
+            assert d.read(n - 1, mut one[0..1])
+            assert one == [n.to_u8(), 0xEE]
+            assert !d.read(n - 1, mut one[0..2])
+        }
+        assert d.read(n, mut one[0..0])
+        assert !d.read(n, mut one[0..1])
+        assert !d.read(n + 1, mut one[0..0])
+        assert one[1] == 0xEE
+    }
+    // Two values with the same bytes are equal however they were made.
+    assert Data.of([1, 2, 3]) == Data.of([1, 2, 3])
+    assert Data.of([1, 2, 3]) != Data.of([1, 2, 3, 0])
+    assert Data.of([1, 2, 3, 4, 5, 6, 7, 8, 9]) != Data.of([1, 2, 3, 4, 5, 6, 7, 8, 8])
 }

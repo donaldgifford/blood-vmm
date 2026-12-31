@@ -1,0 +1,257 @@
+namespace engines
+
+// Engine 3: one AVL tree of free and held ranges, the structure of
+// rust-vmm's vm-allocator, written from a reading of its
+// allocation_engine/interval_tree.rs.
+//
+//   - Every address in the pool is in one node. A node is free or held.
+//   - A node caches its height and nothing else, so a first or last fit
+//     walks nodes in order until one fits. It cannot skip a subtree.
+//   - An exact request finds the node that contains its base by descent.
+//   - An allocation replaces one free node by up to three: what is left
+//     below, the held range, and what is left above.
+//   - A free replaces the held node and its free neighbours by one free
+//     node.
+//
+// The nodes live in a vector and name each other by index, where upstream
+// uses a box for each child.
+
+priv const NIL: u64 = 0xFFFFFFFFFFFFFFFF
+
+@derive(Copy)
+priv struct Node { base: u64, last: u64, free: bool, left: u64, right: u64, height: u64 }
+
+pub struct Avl {
+    priv base: u64
+    priv last: u64
+    priv nodes: Vec<Node>
+    /// Slots in `nodes` that hold no node.
+    priv spare: Vec<u64>
+    priv root: u64
+    priv held: u64
+}
+
+pub fn Avl.new(base: u64, len: u64) -> Avl {
+    let a = Avl { base, last: base + (len - 1), nodes: [], spare: [], root: NIL, held: 0 }
+    a.root = make(mut a, base, a.last, true)
+    a
+}
+
+priv fn avl_count(a: Avl) -> u64 { a.held }
+
+/// How many nodes the tree has, free and held.
+priv fn avl_size(a: Avl) -> u64 { a.nodes.len() - a.spare.len() }
+
+/// The height of the tree.
+priv fn avl_height(a: Avl) -> u64 { tall(a, a.root) }
+
+priv fn tall(a: Avl, i: u64) -> u64 { if i == NIL { 0 } else { a.nodes[i].height } }
+
+priv fn set_left(mut a: Avl, i: u64, child: u64) {
+    let n = a.nodes[i]
+    n.left = child
+    a.nodes[i] = n
+}
+
+priv fn set_right(mut a: Avl, i: u64, child: u64) {
+    let n = a.nodes[i]
+    n.right = child
+    a.nodes[i] = n
+}
+
+priv fn fix(mut a: Avl, i: u64) {
+    let n = a.nodes[i]
+    let l = tall(a, n.left)
+    let r = tall(a, n.right)
+    n.height = 1 + (if l > r { l } else { r })
+    a.nodes[i] = n
+}
+
+priv fn turn_right(mut a: Avl, i: u64) -> u64 {
+    let l = a.nodes[i].left
+    set_left(mut a, i, a.nodes[l].right)
+    set_right(mut a, l, i)
+    fix(mut a, i)
+    fix(mut a, l)
+    l
+}
+
+priv fn turn_left(mut a: Avl, i: u64) -> u64 {
+    let r = a.nodes[i].right
+    set_right(mut a, i, a.nodes[r].left)
+    set_left(mut a, r, i)
+    fix(mut a, i)
+    fix(mut a, r)
+    r
+}
+
+/// Restores the balance at `i` after one insert or delete below it.
+/// Returns the root of the subtree.
+priv fn balance(mut a: Avl, i: u64) -> u64 {
+    fix(mut a, i)
+    let n = a.nodes[i]
+    let l = tall(a, n.left)
+    let r = tall(a, n.right)
+    if l > r + 1 {
+        let c = a.nodes[n.left]
+        if tall(a, c.right) > tall(a, c.left) { set_left(mut a, i, turn_left(mut a, n.left)) }
+        return turn_right(mut a, i)
+    }
+    if r > l + 1 {
+        let c = a.nodes[n.right]
+        if tall(a, c.left) > tall(a, c.right) { set_right(mut a, i, turn_right(mut a, n.right)) }
+        return turn_left(mut a, i)
+    }
+    i
+}
+
+priv fn make(mut a: Avl, base: u64, last: u64, free: bool) -> u64 {
+    let n = Node { base, last, free, left: NIL, right: NIL, height: 1 }
+    match a.spare.try_pop() {
+        .Some(slot) => { a.nodes[slot] = n; slot }
+        .None => { a.nodes.push(n); a.nodes.len() - 1 }
+    }
+}
+
+/// Puts node `k` in the subtree at `i`. Returns the root of the subtree.
+priv fn put(mut a: Avl, i: u64, k: u64) -> u64 {
+    if i == NIL { return k }
+    if a.nodes[k].base < a.nodes[i].base {
+        let under = put(mut a, a.nodes[i].left, k)
+        set_left(mut a, i, under)
+    } else {
+        let under = put(mut a, a.nodes[i].right, k)
+        set_right(mut a, i, under)
+    }
+    balance(mut a, i)
+}
+
+/// Removes the node that starts at `base` from the subtree at `i`.
+/// Returns the root of the subtree.
+priv fn cut(mut a: Avl, i: u64, base: u64) -> u64 {
+    if i == NIL { return NIL }
+    let n = a.nodes[i]
+    if base < n.base {
+        let under = cut(mut a, n.left, base)
+        set_left(mut a, i, under)
+        return balance(mut a, i)
+    }
+    if base > n.base {
+        let under = cut(mut a, n.right, base)
+        set_right(mut a, i, under)
+        return balance(mut a, i)
+    }
+    if n.left == NIL { a.spare.push(i); return n.right }
+    if n.right == NIL { a.spare.push(i); return n.left }
+    // Two children: take the key of the next node up, then remove that node.
+    let m = n.right
+    while a.nodes[m].left != NIL { m = a.nodes[m].left }
+    let next = a.nodes[m]
+    n.base = next.base
+    n.last = next.last
+    n.free = next.free
+    a.nodes[i] = n
+    let under = cut(mut a, n.right, next.base)
+    set_right(mut a, i, under)
+    balance(mut a, i)
+}
+
+/// The node that contains `addr`, or `NIL`.
+priv fn containing(a: Avl, addr: u64) -> u64 {
+    let i = a.root
+    while i != NIL {
+        let n = a.nodes[i]
+        if addr < n.base { i = n.left } else if addr > n.last { i = n.right } else { return i }
+    }
+    NIL
+}
+
+/// The lowest free node in the subtree at `i` that fits, or `NIL`: left
+/// subtree, then the node, then the right subtree.
+priv fn first_match(a: Avl, i: u64, len: u64, align: u64) -> u64 {
+    if i == NIL { return NIL }
+    let n = a.nodes[i]
+    let below = first_match(a, n.left, len, align)
+    if below != NIL { return below }
+    if n.free && fit_low(n.base, n.last, len, align) != .None { return i }
+    first_match(a, n.right, len, align)
+}
+
+/// The highest free node in the subtree at `i` that fits, or `NIL`.
+priv fn last_match(a: Avl, i: u64, len: u64, align: u64) -> u64 {
+    if i == NIL { return NIL }
+    let n = a.nodes[i]
+    let above = last_match(a, n.right, len, align)
+    if above != NIL { return above }
+    if n.free && fit_high(n.base, n.last, len, align) != .None { return i }
+    last_match(a, n.left, len, align)
+}
+
+priv fn add(mut a: Avl, base: u64, last: u64, free: bool) {
+    let k = make(mut a, base, last, free)
+    a.root = put(mut a, a.root, k)
+}
+
+pub fn Avl.allocate(mut a: Avl, len: u64, align: u64, policy: vm_allocator.Policy) -> u64 fails { vm_allocator.Refused } {
+    check(len, align)?
+    let i: u64 = NIL
+    let at: u64 = 0
+    match policy {
+        .Exact { base } => {
+            let last = check_exact(a.base, a.last, base, len, align)?
+            i = containing(a, base)
+            if i == NIL || !a.nodes[i].free || last > a.nodes[i].last { fail vm_allocator.Refused { why: .Overlaps } }
+            at = base
+        }
+        .First => {
+            i = first_match(a, a.root, len, align)
+            if i == NIL { fail vm_allocator.Refused { why: .NoRoom } }
+            at = fit_low(a.nodes[i].base, a.nodes[i].last, len, align) ?? 0
+        }
+        .Last => {
+            i = last_match(a, a.root, len, align)
+            if i == NIL { fail vm_allocator.Refused { why: .NoRoom } }
+            at = fit_high(a.nodes[i].base, a.nodes[i].last, len, align) ?? 0
+        }
+    }
+    let n = a.nodes[i]
+    let last = at + (len - 1)
+    a.held = a.held + 1
+    if n.base == at && n.last == last {
+        // The request takes the whole node.
+        n.free = false
+        a.nodes[i] = n
+        return at
+    }
+    a.root = cut(mut a, a.root, n.base)
+    if n.base < at { add(mut a, n.base, at - 1, true) }
+    add(mut a, at, last, false)
+    if last < n.last { add(mut a, last + 1, n.last, true) }
+    at
+}
+
+pub fn Avl.free(mut a: Avl, base: u64, len: u64) fails { vm_allocator.Refused } {
+    let i = containing(a, base)
+    if len == 0 || i == NIL { fail vm_allocator.Refused { why: .NotHeld } }
+    let n = a.nodes[i]
+    if n.free || n.base != base || n.last - n.base != len - 1 { fail vm_allocator.Refused { why: .NotHeld } }
+    let lo = n.base
+    let hi = n.last
+    a.root = cut(mut a, a.root, n.base)
+    a.held = a.held - 1
+    if n.base > a.base {
+        let below = containing(a, n.base - 1)
+        if below != NIL && a.nodes[below].free {
+            lo = a.nodes[below].base
+            a.root = cut(mut a, a.root, lo)
+        }
+    }
+    if n.last < a.last {
+        let above = containing(a, n.last + 1)
+        if above != NIL && a.nodes[above].free {
+            hi = a.nodes[above].last
+            a.root = cut(mut a, a.root, n.last + 1)
+        }
+    }
+    add(mut a, lo, hi, true)
+}
