@@ -26,6 +26,7 @@ this project adheres to [Semantic Versioning](https://semver.org/).
 - *(spikes)* Add P13 to compare allocator structures
 - *(pkg)* Add vm_superio with a serial port and a reset controller
 - *(tools)* Generate kvm_bindings from the kernel headers
+- *(spikes)* Add P14 to boot the pinned Linux kernel from C
 
 ### Bug Fixes
 
@@ -62,6 +63,7 @@ this project adheres to [Semantic Versioning](https://semver.org/).
 - Record vm_superio as Pure
 - Track what vm_superio leaves for later phases
 - Record the bindings generator and the Phase 3 kernel choice
+- Record P14 and the three Phase 3 tasks it completes
 
 ### Performance
 
