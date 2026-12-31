@@ -100,6 +100,8 @@ teardown=ok
 
 ## Not covered
 
+The first three are tasks in Phase 3 of [IMPL-0002](../impl/0002-delivery-roadmap.md), and the clock is named in Phase 6.
+
 - **Interrupts are counted, not delivered.** `machine` has no interrupt controller yet, so the guest polls. Nothing injects an interrupt into a vCPU.
 - **A reset is counted, not acted on.** The example's `Trigger` layer does not stop the vCPU.
 - **Input while the guest runs.** The host feeds the port before the run. Feeding it from another thread during a run was not tried.

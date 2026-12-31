@@ -190,6 +190,9 @@ Start with a fixed x86 boot protocol and one known kernel build. Agree on RAM ra
 - [ ] Freeze the memory map.
 - [ ] Build `linux_loader` with its own example.
 - [ ] Extend the x86_64 setup module in `machine` for CPU mode, CPUID, interrupts and timers.
+- [ ] Deliver a device's interrupt to the guest. `vm_superio`'s serial port raises its line through `Trigger` and nothing injects it yet: [PKG-07](../evidence/pkg-07.md).
+- [ ] End the session when the guest asks for a reset. The `I8042` in `vm_superio` raises a reset line that nothing acts on yet.
+- [ ] Feed the serial port from another thread while the guest runs. PKG-07 fed it before the run only.
 - [ ] Write a tiny init that prints a unique marker and powers off.
 
 <!--docz:tasks:end-->
@@ -263,7 +266,7 @@ Compose the machine, loader and selected devices behind one public API.
 <!--docz:tasks:start-->
 #### Tasks
 
-- [ ] Evaluate SMP, ARM64, snapshots, vhost and process confinement, each on its own.
+- [ ] Evaluate SMP, ARM64, snapshots, vhost and process confinement, each on its own. ARM64 includes the PL031 clock, the one vm-superio device that `vm_superio` leaves out.
 
 <!--docz:tasks:end-->
 
