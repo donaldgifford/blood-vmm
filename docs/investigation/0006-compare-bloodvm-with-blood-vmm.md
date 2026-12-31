@@ -85,7 +85,7 @@ Nothing of BloodVM or Bloodboxer was built or run. Neither newer toolchain was i
 | Bloodboxer's compiler | Blood 0.0.25 |
 | Our compiler | Blood 0.0.26 (9278c48e) |
 | Upgrade target | Blood 0.0.28, commit `c3b7430`, by way of 0.0.27, commit `635fdfc`. Docs and notes read, toolchains not installed |
-| Read on | 2026-12-31 |
+| Read on | 2026-12-31. Brought up to date with PKG-08 and P14, which merged the same day |
 
 <!--docz:environment:end-->
 
@@ -110,7 +110,7 @@ Its status page says it runs on nested KVM only. Bare metal and Intel processors
 
 ### Where the two differ
 
-**KVM structures.** BloodVM declares no layouts. A structure goes to `ioctl` as an array of `u64` words through a variadic binding, with fields packed by shifts, and the run page is read at offsets written as constants. Our `kvm_bindings` holds `@repr(C)` layouts that P02 checks against the kernel headers. Their way is shorter and has no check that a field is where the code says.
+**KVM structures.** BloodVM declares no layouts. A structure goes to `ioctl` as an array of `u64` words through a variadic binding, with fields packed by shifts, and the run page is read at offsets written as constants. Our `kvm_bindings` holds `@repr(C)` layouts that are generated from the kernel headers since [PKG-08](../evidence/pkg-08.md), and CI checks that the file is what the generator prints. Their way is shorter and has no check that a field is where the code says.
 
 **Ownership.** Their `Vm`, `Memory` and `Region` are `Copy` structures of descriptors and addresses. `linear` is on eight top-level handles, such as the one that holds the vCPU threads. Nothing in the types stops a vCPU outliving its VM, or RAM being unmapped under a slot. PKG-03 found that defect in our own code and the types now refuse it.
 
@@ -147,7 +147,7 @@ On more than one vCPU, INV-0005 records that a worker thread cannot borrow the V
 
 **Phase 4, the queue.** `vmm/virtio/queue.blood` is 251 lines and uses only the `vmm.Ram` service. It reads each guest field once, bounds the chain length by the queue size and reports a broken queue as a value. Its tests run on the byte-buffer layer.
 
-**CI.** Their workflow installs a pinned Blood with upstream's install script, runs the unit tests and then boots KVM guests on a GitHub `ubuntu-24.04` runner after `chmod 666 /dev/kvm`. Our CI runs `just lint` only, on the grounds that it has no Blood toolchain.
+**CI.** Their workflow installs a pinned Blood with upstream's install script, runs the unit tests and then boots KVM guests on a GitHub `ubuntu-24.04` runner after `chmod 666 /dev/kvm`. Our CI runs `just lint` and `just kvm-bindings-check`, and no Blood gate, on the grounds that it has no Blood toolchain.
 
 **Testing by comparison.** Most of their shell suites run the same requests against Firecracker and compare. Our P07 trace against a C reference is the same method at a smaller scale.
 
@@ -287,7 +287,7 @@ Take up, in this order:
 1. **Run P09 with three candidates.** `std.rt.atomic_load_at` again on 0.0.26, then a plain read with `std.sync.fence`, then a C wrapper. Record which the compiler accepts from an external package and which keeps its ordering in the release profile. If only the fence works, the ADR must say what it does not guarantee.
 2. **Run P10 on `std.os.EpollSys`.** It covers epoll and eventfd. timerfd needs its own binding or a look at `std.sys.Poll`.
 3. **Add a spike for more than one vCPU on dedicated threads.** Use `std.sys.Thread.spawn`, create the vCPU on its own thread, and keep the VM alive with a linear owner of the threads that must be joined before `Vm.close`. This is the experiment INV-0005 says `machine` needs.
-4. **Deliver interrupts with the in-kernel controller.** For the Phase 3 task, put `KVM_CREATE_IRQCHIP`, `KVM_CREATE_PIT2` and `KVM_SET_TSS_ADDR` in the x86_64 setup module and a `KVM_IRQ_LINE` pulse behind `vm_superio.Trigger`. Add the three layouts and requests to `kvm_bindings` with the P02 check.
+4. **Deliver interrupts with the in-kernel controller.** For the Phase 3 task, put `KVM_CREATE_IRQCHIP`, `KVM_CREATE_PIT2` and `KVM_SET_TSS_ADDR` in the x86_64 setup module and a `KVM_IRQ_LINE` pulse behind `vm_superio.Trigger`. [P14](../evidence/p14.md) has since booted the pinned kernel from a C reference with the same controller, and IMPL-0002 lists the nine requests it needed. Add them through the allowlist in `tools/kvm-bindgen/gen.c`.
 5. **Give `linux_loader` no dependency on memory.** Have it return pieces to copy, from a reader the caller supplies. This drops the `vm_memory` dependency INV-0005 lists for it and lets it test with fixtures. Read the kernel into RAM and do not map the file.
 6. **Put a guest-memory service in front of `virtio_queue`.** Guest addresses in, checked and aligned accesses out, with a byte-buffer layer for tests. The queue then needs C09 only in the live layer of `vm_memory`, and its own status can be Pure before P09 is settled.
 7. **Check whether a package can state `caps: []`.** If 0.0.26 enforces it, state it on `vm_device`, `vm_allocator`, `vm_superio` and `kvm_bindings`, so the compiler holds the rule that `tools/depcheck` holds today.
@@ -315,14 +315,14 @@ From Bloodboxer:
 2. **Record the dispatcher design as an alternative before Phase 4.** The design for devices should compare one dispatcher thread with devices on the vCPU thread behind locks, with their costs, and choose in an ADR. The spike for more than one vCPU can measure the hand-off.
 3. **Name Bloodboxer's `smp_linux.h` as the fallback** in any wrapper ADR for C07 to C10. It is a small, working C shape for workers and wakeups, and its table of what stays in C is a model for how such an ADR states its boundary.
 4. **Mutate the examples as well as the packages.** Add planted defects that delete or double a release in `examples/hello_guest` and `examples/serial_guest`, checked by diagnostic kind.
-5. **Check the Phase 3 guest fixture under software emulation.** A pinned kernel and initramfs that boot under QEMU without KVM can be checked in CI, apart from our monitor.
+5. **Check the Phase 3 guest fixture under software emulation.** The kernel is pinned in `tools/guest-kernel/kernel.lock` and P14 builds the initramfs. Booting the pair under QEMU without KVM would check them in CI, apart from our monitor.
 
 Decide against:
 
 - **Their code.** Both licences would allow reuse. We take the ideas and write our own, decided on 2026-12-31: BloodVM's code has no layout checks and Bloodboxer's host boundary is C, so neither would pass our gates as it stands.
 - **Word arrays for KVM structures.** No check against the headers.
 - **`Copy` handles for descriptors and mappings.** No tie between a vCPU and its VM.
-- **A C layer as the default.** Eight packages are Pure with evidence. Bloodboxer's layer passes raw descriptors and addresses and keeps process-wide state, which is what `vmm_sys` exists to avoid.
+- **A C layer as the default.** Seven packages are built and Pure with evidence. Bloodboxer's layer passes raw descriptors and addresses and keeps process-wide state, which is what `vmm_sys` exists to avoid.
 - **Owners that do not borrow.** Nested `defer` orders the releases in one function. It does not stop a vCPU being moved out and outliving its VM.
 - **A signal handler for the kick.** ADR-0002's mask needs no handler, so it needs no C global and no handler-safe code. Revisit only if a fatal-signal path is wanted.
 
