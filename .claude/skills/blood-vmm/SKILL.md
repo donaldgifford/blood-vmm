@@ -75,6 +75,9 @@ Borrowing across packages, all from `spikes/p04b`:
 - Integer arithmetic traps on overflow in both profiles (`integer_overflow`). Compare last addresses, not ends, and write `len - 1 > MAX - base` before any `base + len`. `str` has no `+`: interpolate.
 - Look in std before writing a data structure: `blood map --sig std/btree` lists `BTreeMap` and `BTreeSet`. They walk upward only. For a walk from the top, keep a second tree under a reversed key, as `pkg/vm_allocator/address.blood` does.
 - To stop a `for_each` or `for_each_range` early, `fail` from the closure and catch it around the call. Write the call with no `?`: with one, the compiler reports that nothing can fail.
+- A `match` cannot change what it looks at (`match mut x` is a syntax error). To hold one of several mutable things, give each its own field.
+- A `priv fn Type.name` was not found as a method (`dot_call`) from a test in the same namespace. Write a test-only helper as a plain `priv fn name(x: Type)`.
+- Compare structures before choosing one: `spikes/p13/` runs three allocator engines through the same requests and times them.
 - Writing a private field of another package is `sealed_field_write`, and reading one is `sealed_field_read`.
 - A planted defect that does not compile shows as `refused` tests, not failed ones. In a `sed` expression inside double quotes, `\&` is a literal ampersand and a bare `&` is the match.
 - A value that borrows another cannot be moved into the same call as the value it borrows (`live_view`). End the borrower in one call, then release the lender.

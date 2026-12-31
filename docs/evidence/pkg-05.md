@@ -59,22 +59,20 @@ A first or last fit can still look at every gap when none of the early ones fits
 
 ## Measured
 
-A first version of this package kept held ranges in a vector that was sorted after every allocation. It was replaced before the package was merged. Both were timed with one program in the release profile: fill a pool with first fit, free every other range, and take those back by exact address.
+[P13](p13.md) built two other structures beside this one and gave all three the same work: the sorted vector that was the first version of this package, and an AVL tree of free and held ranges as vm-allocator has it. All three gave the same answer at every step of 20,000 mixed requests.
 
-| Ranges | Vector | Trees |
-| --- | --- | --- |
-| 30 | 2 ms | 2 ms |
-| 1,000 | 7 ms | 2 ms |
-| 5,000 | 140 ms | 4 ms |
-| 20,000 | 2,670 ms | 10 ms |
+| Work, release profile | Vector | This package | AVL tree |
+| --- | --- | --- | --- |
+| One pool, 20,000 ranges: fill, free every other, refill | 2,369 ms | 10 ms | 870 ms |
+| 20,000 pools of 30 ranges each | 61 ms | 137 ms | 168 ms |
 
-Each figure is one run and includes starting the process.
+The package stays on the ordered trees. The vector is faster for a small pool by about 4 microseconds a pool, and far slower for a large one.
 
 ## Where it differs from vm-allocator
 
 | vm-allocator | Here | Why |
 | --- | --- | --- |
-| One AVL tree written for the crate, with free and allocated nodes | Three trees from std | Blood's std has an ordered map. Writing a balanced tree here would add code that std already tests |
+| One AVL tree written for the crate, with free and allocated nodes | Three trees from std | P13 built both. The AVL tree walks held nodes on a first or last fit and took 80 times as long to fill a pool of 20,000 ranges |
 | `free` succeeds on a range that is in the tree as a free node | `free` refuses any range that is not held, or is part of one | A caller that frees the wrong thing should hear about it |
 | A pool is a base and a size | The same, so a pool cannot cover all 2^64 addresses | A length of 2^64 does not fit in the type. A pool may still end at the last address |
 | A separate error for each reason, twelve in all | One `Refused` with seven reasons | The reasons a caller acts on |
@@ -142,7 +140,7 @@ Blood traps on integer overflow, so the edge tests would stop on a sum that wrap
 - **The worst case of a first or last fit**, where many gaps are too small, was not timed. The scale test checks that such a request is refused correctly.
 - **Many pools at once.** One pool was timed. Thousands of machines with a pool each were not.
 - **Whether a walk that stops early costs O(log n).** It stops by failing from the closure, and the cost of that was not measured apart from the totals above.
-- **vm-allocator itself was not run.** The comparison with it is from its source.
+- **vm-allocator itself was not run.** P13 built its design a second time in Blood. The comparison says how that design behaves here, not how fast the Rust crate is.
 - **Use from two threads.** A pool is a plain value with no lock.
 - **The mixed test uses one fixed seed.**
 - **One compiler.**
