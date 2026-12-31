@@ -25,6 +25,7 @@ created: 2026-12-31
   - [What it shows about the phases ahead](#what-it-shows-about-the-phases-ahead)
   - [Bloodboxer, the wrapped route](#bloodboxer-the-wrapped-route)
   - [What the upgrade to 0.0.28 asks of us](#what-the-upgrade-to-0028-asks-of-us)
+  - [Outcome: upgraded to 0.0.29](#outcome-upgraded-to-0029)
   - [Logging, tracing and OpenTelemetry](#logging-tracing-and-opentelemetry)
   - [What was not checked](#what-was-not-checked)
 - [Conclusion](#conclusion)
@@ -224,6 +225,26 @@ Two additions are worth using:
 | Typed C pointers in FFI signatures must be the real `std.ffi.Ptr`, `MutPtr` or `CFn` | The `Raw` services in `vmm_sys` and `kvm` | We declare no type of our own with those names, so this should pass |
 | `otel.http` and `otel.grpc` send a default `User-Agent` | Nothing today | Matters only once an exporter exists |
 
+### Outcome: upgraded to 0.0.29
+
+Blood 0.0.29 was published on 2026-12-31, after the two sections above were written, and the upgrade went straight to it. A 0.0.29 CLI refuses a pin below 0.0.29, so there is no stop at 0.0.28.
+
+`just check` passes on 0.0.29 with no change to any Blood source file. The package gate ran 150 tests in each profile, its 58 refused cases and its planted defects, and P00 to P08, P04b and P11 to P14 all pass. None of the nine changes listed above needed an edit, and no refused case changed its diagnostic kind. `blood lint` prints the same nine pieces of advice as on 0.0.26 and none of the rules 0.0.29 adds.
+
+`blood rewrite --to 0.0.29 --from 0.0.26` carries 365 migration rules. One matched our code, at five places in `vmm_sys`: `std.ffi.CStr` is now a handle bound to a scope and can no longer be stored or carried in a failure. We pass `c"..."` literals through parameters, which is still allowed.
+
+What 0.0.29 changes that the work ahead should know:
+
+- **`std.ffi.CStr` cannot be stored.** A path built at run time with `CStr.from_str` borrows its arena and cannot leave the `provide` block. An owner that must remember a path keeps a `str`.
+- **`pub` and `priv` are rejected on `impl` methods and layer operations,** and `pub impl` is rejected. "Visibility is always written" stops at those two places.
+- **`std.BTreeMap` takes linear values,** with `into_values` to get them back. With `std.Box` from 0.0.27 that is two ways to keep linear owners in a collection.
+- **`std.Log.Sim` is a new layer,** and `std.log.Record` and `std.log.OwnedField` moved into `std` from the `log` package. A test can provide a layer that records what was logged.
+- **`otel.http.LogSink` skips unsampled spans.**
+- **`fork` inside a `scope` uses the `Tasks` provider that opened the scope.**
+- **New lint rules:** `multi_namespace_file`, `mixed_namespace_dir`, `omitted_default_field`, and `bool_param_flag` now on private functions. None fires on our code today.
+
+Not done: nothing new was written against 0.0.29. P09, P10 and the observability spike are still to run, and the symbols they need were not called.
+
 ### Logging, tracing and OpenTelemetry
 
 OpenTelemetry is not in the standard library. Two things exist, and both are in 0.0.26 as well as 0.0.28:
@@ -294,7 +315,7 @@ Take up, in this order:
 8. **Decide whether CI should run the Blood gates.** A pinned install and a runner with `/dev/kvm` are shown to work. This changes a rule in `CLAUDE.md`, so it wants an ADR.
 9. **Retry their three notes above** when the dedicated-thread spike is written, and record what still holds on 0.0.26 in the `blood-vmm` skill.
 
-For the upgrade to 0.0.28, before items 1 to 3 so their evidence lands on the new compiler:
+The upgrade is done, to 0.0.29: see the outcome above. The steps as they were recommended for 0.0.28:
 
 1. **Follow the steps in `CLAUDE.md`,** going straight to 0.0.28. Run each `blood rewrite` step once without `--apply` to read its notes.
 2. **Check the changes in the two tables above** when `just check` runs, and record in INV-0005 which ones needed an edit.

@@ -1,6 +1,6 @@
 # P02 • UAPI layout
 
-Run `./run.sh`. It needs `blood` 0.0.26 and Linux UAPI headers.
+Run `./run.sh`. It needs `blood` 0.0.29 and Linux UAPI headers.
 
 `fixture.c` includes the real `linux/kvm.h`. For each structure it reports
 size and alignment, fills every tracked field with a distinct value, and

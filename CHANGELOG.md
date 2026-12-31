@@ -77,4 +77,5 @@ this project adheres to [Semantic Versioning](https://semver.org/).
 - Add CLAUDE.md, Blood skills and a Blood check and lint gate
 - Move the toolchain to Blood 0.0.26
 - *(mise)* Bump docz to 2.10.0
+- Move the toolchain to Blood 0.0.29
 

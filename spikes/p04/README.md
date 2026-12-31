@@ -1,6 +1,6 @@
 # P04 • Descriptor and slot ownership
 
-Run `./run.sh`. It needs `blood` 0.0.26 and `jq`. It makes no system calls.
+Run `./run.sh`. It needs `blood` 0.0.29 and `jq`. It makes no system calls.
 
 `ws/` is a two-package workspace. `owner` holds the owners and a fake host.
 `client` is a caller in another package, which is where misuse has to be

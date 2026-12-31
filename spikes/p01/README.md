@@ -1,6 +1,6 @@
 # P01 • Direct platform FFI and errno
 
-Run `./run.sh`. It needs `blood` 0.0.26. `strace` is optional and adds a
+Run `./run.sh`. It needs `blood` 0.0.29. `strace` is optional and adds a
 trace of the real `ioctl` calls.
 
 `fixture.c` exports `fx_ioctl`, which has the same variadic prototype as libc
