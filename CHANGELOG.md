@@ -23,6 +23,7 @@ this project adheres to [Semantic Versioning](https://semver.org/).
 - *(spikes)* Add P12 for a vCPU that lasts across pause
 - *(machine)* Pause and resume a vCPU through a control value
 - *(pkg)* Add vm_allocator with a board layout example
+- *(spikes)* Add P13 to compare allocator structures
 
 ### Bug Fixes
 
@@ -54,6 +55,7 @@ this project adheres to [Semantic Versioning](https://semver.org/).
 - Record P12 and propose ADR-0003
 - Accept ADR-0003 and record the worker lifecycle
 - Record vm_allocator as Pure
+- Record P13 and its result for vm_allocator
 
 ### Miscellaneous Tasks
 
