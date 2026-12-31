@@ -220,3 +220,86 @@ test "linux: a region maps where a slot can borrow it" {
         assert len == 16 * PAGE
     }
 }
+
+/// Three regions added out of address order: 0x3000..0x4000, then
+/// 0x1000..0x3000 below and adjacent, then 0x6000..0x7000 above a hole.
+priv fn three_regions() -> Memory needs { vmm_sys.Os } fails { std.os.Errno, BadRegion } {
+    let m = Memory.new()
+    try {
+        m.add(0x3000, PAGE)?
+        m.add(0x1000, 2 * PAGE)?
+        m.add(0x6000, PAGE)?
+    } catch {
+        std.os.Errno { code } => { let _ = m.free(); fail std.os.Errno { code } }
+        BadRegion { why } => { let _ = m.free(); fail BadRegion { why } }
+    }
+    m
+}
+
+/// 0 when the region was added, 1 when it overlapped, 2 for anything else.
+priv fn add_code(mut m: Memory, gpa: u64, len: u64) -> u64 needs { vmm_sys.Os } {
+    try { m.add(gpa, len)?; 0 } catch {
+        BadRegion { why } => if why == .Overlaps { 1 } else { 2 }
+        std.os.Errno { .. } => 2
+    }
+}
+
+/// Everything the tests ask of an access that meets a region boundary.
+priv fn crossing_holds() -> bool needs { vmm_sys.Os } fails { std.os.Errno, BadRegion } {
+    let m = three_regions()?
+    // Across the boundary between the two adjacent regions.
+    let ok = write_refused(m, 0x2FFE, [1, 2, 3, 4]) == MAX
+    ok = ok && bytes_at(m, 0x2FFE, 4) == [1, 2, 3, 4]
+    // Each half landed in its own region.
+    ok = ok && bytes_at(m, 0x2FFE, 2) == [1, 2] && bytes_at(m, 0x3000, 2) == [3, 4]
+    let lent = try { m.at(0)?.gpa() == 0x3000 && m.at(1)?.gpa() == 0x1000 } catch { NoRegion { .. } => false }
+    ok = ok && lent
+    // All of both regions in one access.
+    let all: Vec<u8> = []
+    for i in 0..(3 * PAGE) { all.push((i % 251).to_u8()) }
+    ok = ok && write_refused(m, 0x1000, all) == MAX
+    ok = ok && bytes_at(m, 0x1000, 3 * PAGE) == all
+    ok = ok && bytes_at(m, 0x3FFF, 1) == [((3 * PAGE - 1) % 251).to_u8()]
+    // Into the hole: refused, and nothing is written to the part that fits.
+    ok = ok && write_refused(m, 0x3FFE, [9, 9, 9, 9]) == 0x3FFE
+    ok = ok && bytes_at(m, 0x3FFE, 2) == [((3 * PAGE - 2) % 251).to_u8(), ((3 * PAGE - 1) % 251).to_u8()]
+    ok = ok && read_refused(m, 0x3FFE, 4) == 0x3FFE
+    // Out of the hole into the region above, and wholly in the hole.
+    ok = ok && write_refused(m, 0x5FFF, [9, 9]) == 0x5FFF
+    ok = ok && bytes_at(m, 0x6000, 1) == [0]
+    ok = ok && read_refused(m, 0x4000, 1) == 0x4000
+    // Below all RAM, past the top, and an empty range at each edge.
+    ok = ok && read_refused(m, 0xFFF, 2) == 0xFFF
+    ok = ok && read_refused(m, 0x6FFF, 2) == 0x6FFF
+    ok = ok && read_refused(m, 0x4000, 0) == MAX && read_refused(m, 0x7000, 0) == MAX
+    ok = ok && read_refused(m, 0x4001, 0) == 0x4001 && read_refused(m, 0xFFF, 0) == 0xFFF
+    // A region between the two that are adjacent, or over the hole's edges, is refused.
+    ok = ok && add_code(mut m, 0x2000, PAGE) == 1
+    ok = ok && add_code(mut m, 0x3000, 2 * PAGE) == 1
+    ok = ok && add_code(mut m, 0x5000, 2 * PAGE) == 1
+    // One that fills the hole joins all four.
+    ok = ok && add_code(mut m, 0x4000, 2 * PAGE) == 0
+    ok = ok && write_refused(m, 0x3FFE, [7, 7, 7, 7]) == MAX
+    ok = ok && write_refused(m, 0x5FFF, [8, 8]) == MAX
+    ok = ok && bytes_at(m, 0x3FFE, 4) == [7, 7, 7, 7] && bytes_at(m, 0x5FFF, 2) == [8, 8]
+    ok = ok && m.count() == 4 && m.len() == 6 * PAGE
+    m.free() == 0 && ok
+}
+
+test "fake: an access crosses adjacent regions and is refused whole at a hole" {
+    provide { vmm_sys.Ledger.Memory } {
+        provide { vmm_sys.Os.Fake } {
+            assert crossing_holds()?
+            assert clean()
+        }
+    }
+}
+
+test "linux: an access crosses adjacent regions and is refused whole at a hole" {
+    provide { vmm_sys.Ledger.Memory } {
+        provide { vmm_sys.Os.Live } {
+            assert crossing_holds()?
+            assert clean()
+        }
+    }
+}

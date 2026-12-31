@@ -45,19 +45,34 @@ priv fn read_or_open(bus: vm_device.Bus, addr: u64, mut data: [u8]) -> bool need
 /// Builds the answer to an input exit and gives it. `width` bytes are read
 /// `count` times from the same address, as a string input does.
 priv fn answer(move reply: kvm.Reply, bus: vm_device.Bus, addr: u64, width: u64) needs { vm_device.Devices, vmm_sys.Os } {
+    let size = reply.size()
+    if size <= 8 {
+        // Every memory read and every port read that is not a string:
+        // answered from a buffer in place, with no allocation.
+        let small: [u8; 8] = [OPEN_BUS; 8]
+        fill(bus, addr, width, mut small[0..size])
+        give(move reply, small[0..size])
+        return
+    }
     let data: Vec<u8> = []
-    for _ in 0..reply.size() { data.push(OPEN_BUS) }
+    for _ in 0..size { data.push(OPEN_BUS) }
+    fill(bus, addr, width, mut data[0..size])
+    give(move reply, data)
+}
+
+/// Reads `width` bytes into `data` as many times as fit, from the same
+/// address each time.
+priv fn fill(bus: vm_device.Bus, addr: u64, width: u64, mut data: [u8]) needs { vm_device.Devices } {
     let at: u64 = 0
     while width != 0 && at + width <= data.len() {
         let _ = read_or_open(bus, addr, mut data[at..at + width])
         at = at + width
     }
-    give(move reply, data)
 }
 
 /// The answer is the reply's own size, so it is taken. Should it come back,
 /// it is given again: a reply has no other way to end.
-priv fn give(move reply: kvm.Reply, data: Vec<u8>) needs { vmm_sys.Os } {
+priv fn give(move reply: kvm.Reply, data: [u8]) needs { vmm_sys.Os } {
     match reply.give(data) { .Ok(_) => (), .Err(back) => give(move back, data) }
 }
 
@@ -65,10 +80,12 @@ priv fn give(move reply: kvm.Reply, data: Vec<u8>) needs { vmm_sys.Os } {
 priv fn dispatch(event: kvm.Event, move owed: Option<kvm.Reply>, buses: Buses) -> Option<Outcome> needs { vm_device.Devices, vmm_sys.Os } {
     match event {
         .IoOut { port, width, data, .. } => {
+            // One access for each `width` bytes, as a string output makes.
             let w = width.to_u64()
+            let one: [u8; 8] = [0; 8]
             let at: u64 = 0
-            while w != 0 && at + w <= data.len() {
-                let _ = write_or_drop(buses.ports, port.to_u64(), data[at..at + w])
+            while w != 0 && w <= 8 && data.read(at, mut one[0..w]) {
+                let _ = write_or_drop(buses.ports, port.to_u64(), one[0..w])
                 at = at + w
             }
         }
@@ -76,7 +93,11 @@ priv fn dispatch(event: kvm.Event, move owed: Option<kvm.Reply>, buses: Buses) -
             match owed { .Some(reply) => answer(move reply, buses.ports, port.to_u64(), width.to_u64()), .None => () }
             return .None
         }
-        .MmioWrite { addr, data } => { let _ = write_or_drop(buses.mmio, addr, data) }
+        .MmioWrite { addr, data } => {
+            let one: [u8; 8] = [0; 8]
+            let n = data.len()
+            if n <= 8 && data.read(0, mut one[0..n]) { let _ = write_or_drop(buses.mmio, addr, one[0..n]) }
+        }
         .MmioRead { addr, len } => {
             match owed { .Some(reply) => answer(move reply, buses.mmio, addr, len.to_u64()), .None => () }
             return .None

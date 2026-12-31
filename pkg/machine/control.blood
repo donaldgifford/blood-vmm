@@ -35,6 +35,9 @@ pub struct Control {
     priv signal: kvm.StopSignal
     /// Wakes a parked worker.
     priv wake: std.sync.Channel<u8>
+    /// Wakes a thread that waits in `pause`: the worker has parked, or the
+    /// session has ended. It holds one token at most.
+    priv acks: std.sync.Channel<u8>
 }
 
 /// Makes a control for one session. `signal` comes from
@@ -44,14 +47,15 @@ pub fn Control.new(signal: kvm.StopSignal) -> Control {
     Control {
         word: std.sync.Atomic.new(RUN), parked: std.sync.Atomic.new(0u64),
         tid: std.sync.Atomic.new(0i32), over: std.sync.Atomic.new(0u8), signal,
-        wake: std.sync.Channel.unbounded<u8>(),
+        wake: std.sync.Channel.unbounded<u8>(), acks: std.sync.Channel.unbounded<u8>(),
     }
 }
 
-/// Frees the control's channel.
+/// Frees the control's channels.
 pub fn Control.release(move c: Control) {
-    let Control { wake, .. } = move c
+    let Control { wake, acks, .. } = move c
     wake.release()
+    acks.release()
 }
 
 /// Records the request and wakes the worker. Returns the request's number.
@@ -71,18 +75,29 @@ priv fn request(c: Control, what: u64) -> u64 needs { kvm.Host } {
     n
 }
 
+/// Tells a thread that waits in `pause` to look again. One token is
+/// enough for that, so none is added while one is there.
+priv fn acknowledge(c: Control) {
+    if c.acks.len() == 0 { let _ = c.acks.send(0) }
+}
+
 /// Asks the worker to leave the guest and park, and waits until it has.
 /// The guest does not run again until `resume`. Returns false when the
 /// session ended first.
 ///
-/// The wait is a busy loop. A worker in the guest parks within
-/// microseconds. With no session yet, this waits for one to start.
+/// The wait blocks. With no session yet, it lasts until one starts and
+/// parks. One thread at a time may wait in `pause` on a control: a second
+/// one could miss its wake.
 pub fn Control.pause(c: Control) -> bool needs { kvm.Host } {
     let n = c.ask_pause()
-    while !c.has_parked(n) {
+    loop {
+        if c.has_parked(n) { return true }
         if c.over() { return false }
+        // A token may be left from an earlier park. It only brings this
+        // loop round once more.
+        let open = try { let _ = c.acks.recv()?; true } catch { std.sync.ChannelClosed { .. } => false }
+        if !open { return false }
     }
-    true
 }
 
 /// Asks for a pause and returns at once with the request's number, for
@@ -98,6 +113,18 @@ pub fn Control.resume(c: Control) needs { kvm.Host } { let _ = request(c, RUN) }
 
 /// Asks the worker to end the session, whether it is in the guest or parked.
 pub fn Control.stop(c: Control) needs { kvm.Host } { let _ = request(c, STOP) }
+
+/// Marks the session over when none will be served: the machine could not
+/// be built, or the worker gave up before `Machine.run`. A thread that
+/// waits in `pause` then returns false. `Machine.run` does this itself on
+/// every way out, so a worker that reached it has no need to.
+pub fn Control.abandon(c: Control) { ended(c) }
+
+/// The session is over, however it ended. Wakes a thread that waits for it.
+priv fn ended(c: Control) {
+    c.over.store(1, .SeqCst)
+    acknowledge(c)
+}
 
 /// Whether the session this control steers has ended.
 pub fn Control.over(c: Control) -> bool { c.over.load(.SeqCst) == 1 }
@@ -118,7 +145,7 @@ priv fn enter(c: Control) needs { kvm.Host } {
 priv fn leave(c: Control) needs { kvm.Host } {
     c.tid.store(0, .SeqCst)
     let _ = c.signal.take()
-    c.over.store(1, .SeqCst)
+    ended(c)
 }
 
 /// What the worker should do next.
@@ -137,6 +164,7 @@ priv fn next(c: Control) -> Next needs { kvm.Host } {
         // or the next entry would return at once.
         let _ = c.signal.take()
         c.parked.store(word >> 2, .SeqCst)
+        acknowledge(c)
         let woke = try { let _ = c.wake.recv()?; true } catch { std.sync.ChannelClosed { .. } => false }
         // A closed channel means the control was released under a live
         // session. Nothing can wake the worker again, so the session ends.

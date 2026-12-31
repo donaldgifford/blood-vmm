@@ -39,11 +39,26 @@ pub shareable service Devices {
 priv struct Range { base: u64, len: u64, device: u32 }
 
 /// Address ranges that do not overlap, each owned by one device.
+///
+/// The ranges are kept in order of base, so an access is found by binary
+/// search. A bus is built once and read on every exit the guest makes.
 pub struct Bus { priv ranges: Vec<Range> }
 
 pub fn Bus.new() -> Bus { Bus { ranges: [] } }
 
 pub fn Bus.count(b: Bus) -> u64 { b.ranges.len() }
+
+/// How many ranges start at or below `addr`. The range at that position
+/// less one is the only one that can hold `addr`.
+priv fn upto(b: Bus, addr: u64) -> u64 {
+    let lo: u64 = 0
+    let hi = b.ranges.len()
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        if b.ranges[mid].base <= addr { lo = mid + 1 } else { hi = mid }
+    }
+    lo
+}
 
 /// Gives `len` addresses from `base` to `device`. A device may hold several
 /// ranges. Ranges may be adjacent.
@@ -51,21 +66,27 @@ pub fn Bus.register(mut b: Bus, base: u64, len: u64, device: u32) fails { BadRan
     if len == 0 { fail BadRange { why: .Empty } }
     // The last address must exist: base + len may equal 2^64 and no more.
     if len - 1 > MAX - base { fail BadRange { why: .Wraps } }
-    for r in b.ranges {
-        // Compare last addresses, so that a range ending at 2^64 - 1 needs no wider sum.
-        if base <= r.base + (r.len - 1) && r.base <= base + (len - 1) { fail BadRange { why: .Overlaps } }
-    }
+    // Only the range below and the range above can overlap. Compare last
+    // addresses, so that a range ending at 2^64 - 1 needs no wider sum.
+    let at = upto(b, base)
+    if at > 0 && b.ranges[at - 1].base + (b.ranges[at - 1].len - 1) >= base { fail BadRange { why: .Overlaps } }
+    if at < b.ranges.len() && b.ranges[at].base <= base + (len - 1) { fail BadRange { why: .Overlaps } }
+    // Put it in its place: add at the end and move it down.
     b.ranges.push(Range { base, len, device })
+    let i = b.ranges.len() - 1
+    while i > at {
+        b.ranges.swap(i, i - 1)
+        i = i - 1
+    }
 }
 
 /// Finds the device that claims all `len` bytes at `addr`. An access that
 /// starts in a range and runs past its end is unclaimed.
 pub fn Bus.find(b: Bus, addr: u64, len: u64) -> Hit fails { Unclaimed } {
-    for r in b.ranges {
-        if addr >= r.base && addr - r.base < r.len && len <= r.len - (addr - r.base) {
-            return Hit { device: r.device, offset: addr - r.base }
-        }
-    }
+    let at = upto(b, addr)
+    if at == 0 { fail Unclaimed { addr } }
+    let r = b.ranges[at - 1]
+    if addr - r.base < r.len && len <= r.len - (addr - r.base) { return Hit { device: r.device, offset: addr - r.base } }
     fail Unclaimed { addr }
 }
 

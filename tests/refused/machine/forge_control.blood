@@ -4,7 +4,7 @@ namespace consumer
 pub fn forge_control(sig: kvm.StopSignal) needs { kvm.Host } {
     let c = machine.Control {
         word: std.sync.Atomic.new(0u64), parked: std.sync.Atomic.new(0u64), tid: std.sync.Atomic.new(1i32),
-        over: std.sync.Atomic.new(0u8), signal: sig, wake: std.sync.Channel.unbounded<u8>(),
+        over: std.sync.Atomic.new(0u8), signal: sig, wake: std.sync.Channel.unbounded<u8>(), acks: std.sync.Channel.unbounded<u8>(),
     }
     c.stop()
 }

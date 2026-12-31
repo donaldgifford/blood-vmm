@@ -193,7 +193,7 @@ test "fake: a lifecycle acquires and releases in order" {
         provide { vmm_sys.Os.Fake, Host.Fake } {
             let seen = guest(code_out(), 4, 0)?
             assert seen.len() == 2
-            assert seen[0] == .IoOut { port: 0xE9, width: 1, count: 1, data: [0x42] }
+            assert seen[0] == .IoOut { port: 0xE9, width: 1, count: 1, data: Data.of([0x42]) }
             assert seen[1] == .Halt
             assert vmm_sys.Audit.trace() == "open:101 map:8192 vm:102 tss:4294692864 set:0 vcpu:103 map_fd:103 sregs:0 regs:4096 run:1 run:2 unmap:8192 close:103 delete:0 close:102 unmap:8192 close:101"
             assert clean()
@@ -344,7 +344,7 @@ test "kvm: a guest writes a byte to a port and halts" {
     provide { vmm_sys.Os.Live, Host.Live } {
         let seen = guest(code_out(), 4, 0)?
         assert seen.len() == 2
-        assert seen[0] == .IoOut { port: 0xE9, width: 1, count: 1, data: [0x42] }
+        assert seen[0] == .IoOut { port: 0xE9, width: 1, count: 1, data: Data.of([0x42]) }
         assert seen[1] == .Halt
     }
 }
@@ -356,7 +356,7 @@ test "kvm: a port input is answered through the reply" {
         let seen = guest([0xE4, 0x10, 0xE6, 0xE9, 0xF4], 4, 0x5A)?
         assert seen.len() == 3
         assert seen[0] == .IoIn { port: 0x10, width: 1, count: 1 }
-        assert seen[1] == .IoOut { port: 0xE9, width: 1, count: 1, data: [0x5A] }
+        assert seen[1] == .IoOut { port: 0xE9, width: 1, count: 1, data: Data.of([0x5A]) }
         assert seen[2] == .Halt
     }
 }
@@ -367,7 +367,7 @@ test "kvm: a wide port output carries every byte" {
         // mov ax, 0xBEEF; out 0x80, ax; hlt
         let seen = guest([0xB8, 0xEF, 0xBE, 0xE7, 0x80, 0xF4], 4, 0)?
         assert seen.len() == 2
-        assert seen[0] == .IoOut { port: 0x80, width: 2, count: 1, data: [0xEF, 0xBE] }
+        assert seen[0] == .IoOut { port: 0x80, width: 2, count: 1, data: Data.of([0xEF, 0xBE]) }
     }
 }
 
@@ -377,7 +377,7 @@ test "kvm: a write outside RAM is an MMIO write" {
         // mov al, 0x33; mov [0x9000], al; hlt
         let seen = guest([0xB0, 0x33, 0xA2, 0x00, 0x90, 0xF4], 4, 0)?
         assert seen.len() == 2
-        assert seen[0] == .MmioWrite { addr: 0x9000, data: [0x33] }
+        assert seen[0] == .MmioWrite { addr: 0x9000, data: Data.of([0x33]) }
         assert seen[1] == .Halt
     }
 }
@@ -389,7 +389,7 @@ test "kvm: a read outside RAM is an MMIO read answered through the reply" {
         let seen = guest([0xA0, 0x00, 0x90, 0xE6, 0xE9, 0xF4], 4, 0x77)?
         assert seen.len() == 3
         assert seen[0] == .MmioRead { addr: 0x9000, len: 1 }
-        assert seen[1] == .IoOut { port: 0xE9, width: 1, count: 1, data: [0x77] }
+        assert seen[1] == .IoOut { port: 0xE9, width: 1, count: 1, data: Data.of([0x77]) }
         assert seen[2] == .Halt
     }
 }

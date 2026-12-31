@@ -23,6 +23,8 @@
 # `fake:` is run without the KVM tests, because with them it would spin a
 # guest that nothing can stop. One marked `hangs:` leaves a thread waiting
 # for ever, so only the machine tests are run and they get HANG_LIMIT.
+# A defect must compile: one the compiler refuses is counted as a failure of
+# the gate, because no test judged it.
 
 set -euo pipefail
 
@@ -41,7 +43,7 @@ readonly DEFECTS=(
   "two register fields swapped|pkg/kvm_bindings/x86_64/abi.blood|0,/^    pub rip: u64\$/s//    pub rflags_tmp: u64/; 0,/^    pub rflags: u64\$/s//    pub rip: u64/; s/^    pub rflags_tmp: u64\$/    pub rflags: u64/"
   "one request number changed|pkg/kvm_bindings/x86_64/abi.blood|s/^pub const KVM_SET_USER_MEMORY_REGION: u64 = 0x4020AE46\$/pub const KVM_SET_USER_MEMORY_REGION: u64 = 0x4020AE47/"
   "one exit reason changed|pkg/kvm_bindings/x86_64/abi.blood|s/^pub const KVM_EXIT_HLT: u32 = 5\$/pub const KVM_EXIT_HLT: u32 = 6/"
-  "signal mask set shortened|pkg/kvm_bindings/x86_64/abi.blood|s/^    pub sigset: \\[u8; 8\\]\$/    pub sigset: [u8; 4]/"
+  "kvm:signal mask given the wrong length|pkg/kvm/host.blood|s/SignalMask { len: 8, sigset: set }/SignalMask { len: 4, sigset: set }/"
   "API version not checked|pkg/kvm/lib.blood|s/if got != kvm_bindings.x86_64.KVM_API_VERSION {/if got == -77 {/"
   "slot never removed|pkg/kvm/lib.blood|s/if Host.set_slot(key(), p.vm_fd, p.slot, 0, 0, 0) != 0 {/if p.slot == 4096 {/"
   "pin accepts any VM|pkg/kvm/lib.blood|s/if p.vm_fd != vm.fd.raw() { return .Err(move p) }/if p.slot == 4096 { return .Err(move p) }/"
@@ -56,13 +58,21 @@ readonly DEFECTS=(
   "stop signal number unchecked|pkg/kvm/vcpu.blood|s/if number < 1 || number > 64 { fail/if number > 640 { fail/"
   "kvm:stop signal stays masked in KVM_RUN|pkg/kvm/host.blood|s/let word = now.bits\[0\] \& ~(1u64 << (signal.to_u64() - 1))/let word = now.bits[0] | (1u64 << (signal.to_u64() - 1))/"
   "kvm:immediate_exit never set|pkg/kvm/vcpu.blood|s/let value: u8 = if on { 1 } else { 0 }/let value: u8 = if on { 0 } else { 0 }/"
-  "overlap check ignores where a region ends|pkg/vm_memory/memory.blood|s/if gpa < m.regions\[i\].end() \&\& m.regions/if m.regions/"
+  "overlap check ignores the region below|pkg/vm_memory/memory.blood|s/if at > 0 \&\& m.regions\[m.order\[at - 1\]\].end() > gpa { fail/if at > 0 \&\& m.regions[m.order[at - 1]].gpa() > gpa { fail/"
+  "overlap check ignores where a new region ends|pkg/vm_memory/memory.blood|s/\.gpa() < gpa + len { fail BadRegion/.gpa() <= gpa { fail BadRegion/"
+  "regions are searched in the order added|pkg/vm_memory/memory.blood|s/^    while i > at {\$/    while i > at \&\& at > i {/"
+  "an access may run into a hole|pkg/vm_memory/memory.blood|s/if p == m.order.len() || m.regions\[m.order\[p\]\].gpa() != cur { fail/if p == m.order.len() { fail/"
+  "an access may start above its region|pkg/vm_memory/memory.blood|s/^        if cur > end { fail OutOfRange { gpa } }\$/        if cur > end + 4096 { fail OutOfRange { gpa } }/"
   "unaligned length accepted|pkg/vm_memory/region.blood|s/if gpa % PAGE != 0 || len % PAGE != 0 { fail/if gpa % PAGE != 0 { fail/"
   "wrapping range accepted|pkg/vm_memory/region.blood|s/if len > MAX - gpa { fail/if len > MAX { fail/"
   "range check ignores the length|pkg/vm_memory/region.blood|s/ \&\& len <= r.map.len() - (gpa - r.gpa)$//"
-  "write goes to the first region|pkg/vm_memory/memory.blood|s/m.regions\[find(m, gpa, data.len())?\].write(gpa, data)?/let _ = find(m, gpa, data.len())?; m.regions[0].write(gpa, data)?/"
-  "bus overlap check ignores where the new range ends|pkg/vm_device/bus.blood|s/ \&\& r.base <= base + (len - 1) { fail/ \&\& r.base <= base { fail/"
-  "bus access may run past its range|pkg/vm_device/bus.blood|s/ \&\& len <= r.len - (addr - r.base) {/ {/"
+  "a write that crosses regions repeats its first bytes|pkg/vm_memory/memory.blood|s/m.regions\[r\].write(gpa + done, data\[done..done + take\])?/m.regions[r].write(gpa + done, data[0..take])?/"
+  "a read that crosses regions fills the front again|pkg/vm_memory/memory.blood|s/m.regions\[r\].read(gpa + done, mut out\[done..done + take\])?/m.regions[r].read(gpa + done, mut out[0..take])?/"
+  "bus overlap check ignores where the new range ends|pkg/vm_device/bus.blood|s/b.ranges\[at\].base <= base + (len - 1) { fail/b.ranges[at].base <= base { fail/"
+  "bus overlap check ignores the range below|pkg/vm_device/bus.blood|s/if at > 0 \&\& b.ranges\[at - 1\].base + (b.ranges\[at - 1\].len - 1) >= base { fail/if at > 0 \&\& b.ranges[at - 1].base >= base { fail/"
+  "bus ranges are kept in the order registered|pkg/vm_device/bus.blood|s/^    while i > at {\$/    while i > at \&\& at > i {/"
+  "bus access may run past its range|pkg/vm_device/bus.blood|s/if addr - r.base < r.len \&\& len <= r.len - (addr - r.base) { return Hit/if addr - r.base < r.len { return Hit/"
+  "bus search stops one range early|pkg/vm_device/bus.blood|s/if b.ranges\[mid\].base <= addr { lo = mid + 1 }/if b.ranges[mid].base < addr { lo = mid + 1 }/"
   "bus width of three accepted|pkg/vm_device/bus.blood|s/if len != 1 \&\& len != 2 \&\& len != 4 \&\& len != 8 { fail/if len == 0 || len > 8 { fail/"
   "bus offset is the whole address|pkg/vm_device/bus.blood|s/return Hit { device: r.device, offset: addr - r.base }/return Hit { device: r.device, offset: addr }/"
   "bus read reaches the wrong device|pkg/vm_device/bus.blood|s/Devices.read(hit.device, hit.offset, mut data)/Devices.read(hit.device + 1, hit.offset, mut data)/"
@@ -98,8 +108,17 @@ readonly DEFECTS=(
   "hangs:fake:a worker parks and does not acknowledge|pkg/machine/control.blood|s/c.parked.store(word >> 2, .SeqCst)/let _ = word >> 2/"
   "hangs:kvm:a request sends no signal to a worker in the guest|pkg/machine/control.blood|s/if tid != 0 { let _ = c.signal.send(tid) }/if tid == -1 { let _ = c.signal.send(tid) }/"
   "a pause is acknowledged and the guest goes on|pkg/machine/control.blood|s/^        c.parked.store(word >> 2, .SeqCst)\$/&\n        if word != 0 { return .Enter }/"
-  "kvm:unclaimed read is zero|pkg/machine/run.blood|s/for _ in 0..reply.size() { data.push(OPEN_BUS) }/for _ in 0..reply.size() { data.push(0) }/"
-  "kvm:MMIO write routed to the next address|pkg/machine/run.blood|s/.MmioWrite { addr, data } => { let _ = write_or_drop(buses.mmio, addr, data) }/.MmioWrite { addr, data } => { let _ = write_or_drop(buses.mmio, addr + 1, data) }/"
+  "hangs:fake:a parked worker does not wake a waiting pause|pkg/machine/control.blood|s/^        acknowledge(c)\$/        let _ = c.acks.len()/"
+  "hangs:fake:an ended session does not wake a waiting pause|pkg/machine/control.blood|s/^    c.over.store(1, .SeqCst)\n    acknowledge(c)\$/XX/;/^priv fn ended/,/^}/s/^    acknowledge(c)\$/    let _ = c.acks.len()/"
+  "fake:a session that fails before it starts is not marked over|pkg/machine/lib.blood|s/let _ = v.close(); ended(control); fail std.os.Errno { code } }/let _ = v.close(); fail std.os.Errno { code } }/"
+  "a piece of long exit data is read from its start|pkg/kvm/exit.blood|s/for i in 0..out.len() { out\[i\] = d.big\[at + i\] }/for i in 0..out.len() { out[i] = d.big[i] }/"
+  "exit data may be read past its end|pkg/kvm/exit.blood|s/if at > d.len || out.len() > d.len - at { return false }/if at > d.len { return false }/"
+  "an exit field is read past what was copied|pkg/kvm/exit.blood|s/if at + bytes > h.len { fail BadExit { why: .Truncated } }/if at + bytes > HEAD { fail BadExit { why: .Truncated } }/"
+  "fake:a string output skips every other access|pkg/machine/run.blood|s/^                at = at + w\$/                at = at + w + w/"
+  "kvm:unclaimed read is zero|pkg/machine/run.blood|s/let small: \[u8; 8\] = \[OPEN_BUS; 8\]/let small: [u8; 8] = [0; 8]/"
+  "kvm:a long unclaimed read is zero|pkg/machine/run.blood|s/for _ in 0..size { data.push(OPEN_BUS) }/for _ in 0..size { data.push(0) }/"
+  "fake:a string input reads its first access only|pkg/machine/run.blood|s/^        at = at + width\$/        at = data.len()/"
+  "kvm:MMIO write routed to the next address|pkg/machine/run.blood|s/let _ = write_or_drop(buses.mmio, addr, one\[0..n\]) }/let _ = write_or_drop(buses.mmio, addr + 1, one[0..n]) }/"
 )
 
 # Seconds one test run may take. A planted defect can make a guest unstoppable.
@@ -273,6 +292,10 @@ run_defects() {
     limit="${LIMIT}"
     if [[ "${got}" == hung ]]; then
       ok "${what}: the tests hung and were stopped"
+    elif [[ "${got}" != *"refused=0" ]]; then
+      # A defect the compiler refuses was never put to a test, so it says
+      # nothing about the tests. Plant one that compiles.
+      bad "${what}: the defect does not compile (${got:-no summary})"
     elif [[ -n "${got}" ]] && ! all_passed "${got}"; then
       ok "${what}: ${got}"
     else
