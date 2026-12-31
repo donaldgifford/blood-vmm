@@ -1,0 +1,53 @@
+namespace vm_superio
+
+/// How often each line was raised, as `line` numbers in order.
+priv service Raised {
+    fn lines() -> str;
+}
+
+priv layer Trigger.Counting(broken: bool): Trigger, Raised {
+    let calls: std.sync.Shared<std.sync.Mutex<str>> = calls_new()
+    defer calls_end(move calls)
+    fn trigger(line: u32) -> bool {
+        let what = "$line"
+        std.sync.Shared.with_mutex<str, ()>(calls, { mut l: str => note(mut l, what) })
+        !broken
+    }
+    fn lines() -> str { std.sync.Shared.with_mutex<str, str>(calls, { mut l: str => l.clone() }) }
+}
+
+priv fn reset_why(d: I8042, offset: u8, value: u8) -> Option<Why> needs { Trigger } {
+    try { d.write(offset, value)?; .None } catch { Failed { why } => .Some(why) }
+}
+
+test "i8042: the reset command at the command register raises the reset line" {
+    provide { Trigger.Counting(false) } {
+        let d = I8042.new(9)
+        assert d.line() == 9
+        assert d.read(0) == 0
+        assert d.read(I8042_COMMAND) == 0
+        d.write(I8042_COMMAND, I8042_RESET_CPU)?
+        assert Raised.lines() == "9"
+        d.write(I8042_COMMAND, I8042_RESET_CPU)?
+        assert Raised.lines() == "9 9"
+    }
+}
+
+test "i8042: another command or another register raises nothing" {
+    provide { Trigger.Counting(false) } {
+        let d = I8042.new(9)
+        d.write(I8042_COMMAND, I8042_RESET_CPU + 1)?
+        d.write(I8042_COMMAND + 1, I8042_RESET_CPU)?
+        d.write(0, I8042_RESET_CPU)?
+        d.write(I8042_COMMAND, 0)?
+        assert Raised.lines() == ""
+    }
+}
+
+test "i8042: a reset that cannot be raised fails" {
+    provide { Trigger.Counting(true) } {
+        let d = I8042.new(9)
+        assert reset_why(d, I8042_COMMAND, I8042_RESET_CPU) == .Some(.Trigger)
+        assert reset_why(d, I8042_COMMAND, 0) == .None
+    }
+}

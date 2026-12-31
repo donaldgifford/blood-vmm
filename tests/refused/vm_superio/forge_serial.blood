@@ -1,0 +1,11 @@
+namespace consumer
+
+// A port built by hand could hold more bytes than its queue allows.
+pub fn forge_serial() -> u64 {
+    let s = vm_superio.Serial {
+        port: 0, baud_divisor_low: 0, baud_divisor_high: 0, interrupt_enable: 0, interrupt_identification: 0,
+        line_control: 0, line_status: 0, modem_control: 0, modem_status: 0, scratch: 0,
+        input: std.VecDeque.new<u8>(),
+    }
+    s.fifo_capacity()
+}

@@ -14,6 +14,8 @@
 #   6. The guest example prints what the P07 C reference prints, and runs
 #      1,000 machines in one process with nothing left behind, as P11 did.
 #   7. The board example prints the plan in examples/board_plan/expected.txt.
+#   8. The serial example, a guest that echoes text through a vm_superio
+#      port on real KVM, prints examples/serial_guest/expected.txt.
 #
 # Tests named "linux:" call the host. Tests tagged `kvm` need a /dev/kvm this
 # user can open. Without one they are left out, the defects that only they
@@ -92,6 +94,41 @@ readonly DEFECTS=(
   "IDs run past the last|pkg/vm_allocator/id.blood|s/if s.fresh > s.last.to_u64() { fail/if s.fresh > 0xFFFFFFFF { fail/"
   "a freed ID comes back highest first|pkg/vm_allocator/id.blood|s/match s.freed.pop_first() {/match s.freed.pop_last() {/"
   "an ID can be freed twice|pkg/vm_allocator/id.blood|s/if !s.freed.insert(id) { fail/if !s.freed.insert(id) \&\& id != id { fail/"
+  "a 65th received byte is taken|pkg/vm_superio/serial.blood|s/let n = if bytes.len() < room { bytes.len() } else { room }/let n = bytes.len()/"
+  "a full queue takes bytes without complaint|pkg/vm_superio/serial.blood|s/if room == 0 { fail Failed { why: .FullFifo } }/if room == 99 { fail Failed { why: .FullFifo } }/"
+  "received bytes are taken in loop mode|pkg/vm_superio/serial.blood|s/if looped(s) || bytes.len() == 0 { return 0 }/if bytes.len() == 0 { return 0 }/"
+  "received bytes do not set data ready|pkg/vm_superio/serial.blood|/^pub fn Serial.enqueue_raw_bytes/,/^}/s/    s.line_status = s.line_status | LSR_DATA_READY/    s.line_status = s.line_status | 0/"
+  "received bytes raise no interrupt|pkg/vm_superio/serial.blood|/^pub fn Serial.enqueue_raw_bytes/,/^}/s/    received_data_interrupt(mut s)?/    let _ = s.port/"
+  "a pending interrupt is raised again|pkg/vm_superio/serial.blood|s/if s.interrupt_enable \& enable != 0 \&\& s.interrupt_identification \& pending == 0 {/if s.interrupt_enable \& enable != 0 {/"
+  "an interrupt is raised when it is not enabled|pkg/vm_superio/serial.blood|s/if s.interrupt_enable \& enable != 0 \&\& s.interrupt_identification \& pending == 0 {/if s.interrupt_identification \& pending == 0 {/"
+  "a new interrupt leaves the none bit set|pkg/vm_superio/serial.blood|s/s.interrupt_identification = (s.interrupt_identification \& ~IIR_NONE) | bit/s.interrupt_identification = s.interrupt_identification | bit/"
+  "clearing the last interrupt leaves the register at zero|pkg/vm_superio/serial.blood|s/if s.interrupt_identification == 0 { s.interrupt_identification = IIR_NONE }/if s.interrupt_identification == 0 { s.interrupt_identification = 0 }/"
+  "a data read keeps the receive interrupt pending|pkg/vm_superio/serial.blood|s/^        del_interrupt(mut s, IIR_RDA)\$/        del_interrupt(mut s, 0)/"
+  "data ready stays set when the queue empties|pkg/vm_superio/serial.blood|s/s.line_status = s.line_status \& ~LSR_DATA_READY/s.line_status = s.line_status \& ~0/"
+  "an emptied queue is not reported|pkg/vm_superio/serial.blood|s/^            Line.event(s.port, .InBufferEmpty)\$/            Line.event(s.port, .BufferRead)/"
+  "reading the identification register clears nothing|pkg/vm_superio/serial.blood|s/^        s.interrupt_identification = IIR_NONE\$/        s.interrupt_identification = pending \& ~IIR_FIFO/"
+  "the identification register reads without its FIFO bits|pkg/vm_superio/serial.blood|s/let pending = s.interrupt_identification | IIR_FIFO/let pending = s.interrupt_identification | 0/"
+  "the divisor latch does not hide the data register|pkg/vm_superio/serial.blood|s/if dlab(s) \&\& offset == DATA { s.baud_divisor_low = value; return }/if dlab(s) \&\& offset == DATA { s.baud_divisor_low = value }/"
+  "the high divisor byte reads as the low one|pkg/vm_superio/serial.blood|s/if dlab(s) \&\& offset == IER { return s.baud_divisor_high }/if dlab(s) \&\& offset == IER { return s.baud_divisor_low }/"
+  "all eight interrupt enable bits are kept|pkg/vm_superio/serial.blood|s/s.interrupt_enable = value \& IER_VALID/s.interrupt_enable = value/"
+  "enabling an interrupt with its cause present raises nothing|pkg/vm_superio/serial.blood|s/if !s.input.is_empty() { received_data_interrupt(mut s)? }/if s.input.is_empty() { received_data_interrupt(mut s)? }/"
+  "a lost byte raises no transmit interrupt|pkg/vm_superio/serial.blood|/let sent = Line.out/,/return/s/thr_empty_interrupt(mut s)?/if sent { thr_empty_interrupt(mut s)? }/"
+  "a lost byte is reported as sent|pkg/vm_superio/serial.blood|s/Line.event(s.port, if sent { .OutByte } else { .TxLostByte })/Line.event(s.port, .OutByte)/"
+  "a lost byte is not an error|pkg/vm_superio/serial.blood|s/if !sent { fail Failed { why: .Output } }/if !sent { return }/"
+  "loop mode sends the byte out|pkg/vm_superio/serial.blood|s/^        if looped(s) {\$/        if looped(s) \&\& value == 0xFE {/"
+  "loop mode takes a 65th byte|pkg/vm_superio/serial.blood|s/if s.input.len() < FIFO_SIZE {/if s.input.len() <= FIFO_SIZE {/"
+  "loop mode leaves the modem status alone|pkg/vm_superio/serial.blood|s/if !looped(s) { return s.modem_status }/if looped(s) { return s.modem_status }/"
+  "loop mode wires OUT1 to carrier detect|pkg/vm_superio/serial.blood|s/if s.modem_control \& MCR_OUT1 != 0 { msr = msr | MSR_RI }/if s.modem_control \& MCR_OUT1 != 0 { msr = msr | MSR_DCD }/"
+  "a restored port takes 65 bytes|pkg/vm_superio/serial.blood|s/if st.in_buffer.len() > FIFO_SIZE { fail Failed { why: .FullFifo } }/if st.in_buffer.len() > FIFO_SIZE + 1 { fail Failed { why: .FullFifo } }/"
+  "a restored port raises nothing|pkg/vm_superio/serial.blood|s/\&\& s.interrupt_identification \& IIR_RDA != 0 { raise(s)? }/\&\& s.interrupt_identification \& IIR_RDA != 0 { }/"
+  "a saved state loses its received bytes|pkg/vm_superio/serial.blood|s/match s.input.get(i) { .Some(b) => in_buffer.push(b), .None => () }/match s.input.get(i) { .Some(_) => (), .None => () }/"
+  "a failed trigger is not reported|pkg/vm_superio/serial.blood|s/if !Trigger.trigger(s.port) { fail Failed { why: .Trigger } }/let _ = Trigger.trigger(s.port)/"
+  "the scratch register is read from line control|pkg/vm_superio/serial.blood|s/if offset == SCR { return s.scratch }/if offset == SCR { return s.line_control }/"
+  "the reset line status says data is ready|pkg/vm_superio/serial.blood|s/line_control: 0x03, line_status: LSR_EMPTY_THR | LSR_IDLE,/line_control: 0x03, line_status: LSR_EMPTY_THR | LSR_IDLE | LSR_DATA_READY,/"
+  "any command resets the CPU|pkg/vm_superio/i8042.blood|s/if offset == I8042_COMMAND \&\& value == I8042_RESET_CPU {/if offset == I8042_COMMAND {/"
+  "the reset command resets from any register|pkg/vm_superio/i8042.blood|s/if offset == I8042_COMMAND \&\& value == I8042_RESET_CPU {/if value == I8042_RESET_CPU {/"
+  "a reset raises line zero|pkg/vm_superio/i8042.blood|s/if !Trigger.trigger(d.line) { fail/if !Trigger.trigger(0) { fail/"
+  "a failed reset is not reported|pkg/vm_superio/i8042.blood|s/if !Trigger.trigger(d.line) { fail Failed { why: .Trigger } }/let _ = Trigger.trigger(d.line)/"
   "every slot numbered zero|pkg/machine/lib.blood|s/b.vm.pin(i.to_u32(), reg.gpa(), reg.mapping())/b.vm.pin(0, reg.gpa(), reg.mapping())/"
   "failed slot removal not counted|pkg/machine/lib.blood|s/.Err(back) => { report(t, vmm_sys.EIO); left.push(move back) }/.Err(back) => { left.push(move back) }/"
   "failed VM close not counted|pkg/machine/lib.blood|s/report(t, proof.code)/report(t, 0 * proof.code)/"
@@ -393,6 +430,24 @@ run_board() {
   done
 }
 
+run_serial() {
+  local dir profile
+  note "== serial example: a guest echoes text through the serial port"
+  if [[ "${HAVE_KVM}" -eq 0 ]]; then
+    note "  skip  no usable /dev/kvm"
+    return
+  fi
+  dir="$(stage serial)"
+  for profile in dev release; do
+    if (cd "${dir}" && blood --db "${dir}.db" build serial_guest.main "--${profile}" -o "${WORK}/serial-${profile}" > "${WORK}/serial-${profile}.log" 2>&1); then
+      expect "${profile}: the transcript is the expected one" "$(cat "${ROOT}/examples/serial_guest/expected.txt")" "$(timeout 20 "${WORK}/serial-${profile}" 2>&1 || true)"
+    else
+      bad "${profile}: build failed"
+      sed 's/^/        /' "${WORK}/serial-${profile}.log" | head -n 20
+    fi
+  done
+}
+
 main() {
   run_tests
   run_depcheck
@@ -400,6 +455,7 @@ main() {
   run_defects
   run_kernel
   run_board
+  run_serial
   run_example
   if [[ "${failures}" -eq 0 && "${HAVE_KVM}" -eq 0 ]]; then
     note "RESULT PKG PASS (no usable /dev/kvm: KVM tests left out)"

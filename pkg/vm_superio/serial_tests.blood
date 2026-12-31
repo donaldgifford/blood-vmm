@@ -1,0 +1,361 @@
+namespace vm_superio
+
+// ─── Test rig ───────────────────────────────────────────────────────
+
+/// What the line saw: `t` for a trigger, `oN` for byte N sent, `xN` for
+/// byte N refused, and the first letters of each event.
+priv service Seen {
+    fn log() -> str;
+}
+
+priv fn calls_new() -> std.sync.Shared<std.sync.Mutex<str>> { std.sync.Shared.new_mutex<str>("") }
+
+priv fn calls_end(move c: std.sync.Shared<std.sync.Mutex<str>>) { std.sync.Shared.release_mutex<str>(move c) }
+
+priv fn note(mut log: str, what: str) { log = if log.len() == 0 { what.clone() } else { "$log $what" } }
+
+/// A line that records each call. It refuses output when `no_out` and
+/// refuses a trigger when `no_trigger`.
+priv layer Line.Recording(no_out: bool, no_trigger: bool): Line, Trigger, Seen {
+    let calls: std.sync.Shared<std.sync.Mutex<str>> = calls_new()
+    defer calls_end(move calls)
+    fn trigger(line: u32) -> bool {
+        let what = "t$line"
+        std.sync.Shared.with_mutex<str, ()>(calls, { mut l: str => note(mut l, what) })
+        !no_trigger
+    }
+    fn out(port: u32, byte: u8) -> bool {
+        let what = if no_out { "x$byte" } else { "o$byte" }
+        std.sync.Shared.with_mutex<str, ()>(calls, { mut l: str => note(mut l, what) })
+        !no_out
+    }
+    fn event(port: u32, what: Event) {
+        let name = match what { .BufferRead => "read", .OutByte => "sent", .TxLostByte => "lost", .InBufferEmpty => "empty" }
+        std.sync.Shared.with_mutex<str, ()>(calls, { mut l: str => note(mut l, name) })
+    }
+    fn log() -> str { std.sync.Shared.with_mutex<str, str>(calls, { mut l: str => l.clone() }) }
+}
+
+/// How many times `what` is in the log.
+priv fn seen(what: str) -> u64 needs { Seen } {
+    let n: u64 = 0
+    for part in Seen.log().split(" ") { if part == what { n = n + 1 } }
+    n
+}
+
+/// The reason a write failed, if it did.
+priv fn write_why(mut s: Serial, offset: u8, value: u8) -> Option<Why> needs { Line, Trigger } {
+    try { s.write(offset, value)?; .None } catch { Failed { why } => .Some(why) }
+}
+
+/// How many bytes were taken, or the reason none could be.
+priv fn enqueue(mut s: Serial, bytes: [u8]) -> Result<u64, Why> needs { Trigger } {
+    try { .Ok(s.enqueue_raw_bytes(bytes)?) } catch { Failed { why } => .Err(why) }
+}
+
+priv fn restore_why(st: SerialState) -> Option<Why> needs { Trigger } {
+    try { let _ = Serial.from_state(7, st)?; .None } catch { Failed { why } => .Some(why) }
+}
+
+// ─── Tests, after the ones in vm-superio ────────────────────────────
+
+test "a port after reset holds the reset state" {
+    provide { Line.Recording(false, false) } {
+        let s = Serial.new(3)
+        assert s.state() == SerialState.reset()
+        assert s.port() == 3
+        assert s.fifo_capacity() == FIFO_SIZE
+        assert s.read(LSR) == 0x60
+        assert s.read(LCR) == 0x03
+        assert s.read(MCR) == 0x08
+        assert s.read(MSR) == 0xB0
+        assert s.read(IER) == 0
+        assert s.read(IIR) == 0xC1
+        assert Seen.log() == ""
+    }
+}
+
+test "bytes written to the data register go out in order" {
+    provide { Line.Recording(false, false) } {
+        let s = Serial.new(0)
+        s.write(DATA, 0x61)?
+        s.write(DATA, 0x62)?
+        s.write(DATA, 0x63)?
+        assert Seen.log() == "o97 sent o98 sent o99 sent"
+    }
+}
+
+test "received bytes raise one interrupt and are read in order" {
+    provide { Line.Recording(false, false) } {
+        let s = Serial.new(0)
+        s.write(IER, IER_RDA)?
+        // Nothing given: no interrupt and no data ready.
+        assert enqueue(mut s, []) == .Ok(0)
+        assert seen("t0") == 0
+        assert s.read(LSR) & LSR_DATA_READY == 0
+        assert enqueue(mut s, [0x61, 0x62, 0x63]) == .Ok(3)
+        assert seen("t0") == 1
+        assert s.read(LSR) & LSR_DATA_READY != 0
+        // More bytes while the interrupt is pending raise nothing more.
+        assert enqueue(mut s, [0x64]) == .Ok(1)
+        assert seen("t0") == 1
+        assert s.state().interrupt_identification == IIR_RDA
+        assert s.read(DATA) == 0x61
+        // The first read clears the pending bit, with bytes still there.
+        assert s.state().interrupt_identification == IIR_NONE
+        assert s.read(LSR) & LSR_DATA_READY != 0
+        assert s.read(DATA) == 0x62
+        assert s.read(DATA) == 0x63
+        assert s.read(LSR) & LSR_DATA_READY != 0
+        assert seen("empty") == 0
+        assert s.read(DATA) == 0x64
+        assert s.read(LSR) & LSR_DATA_READY == 0
+        assert seen("empty") == 1
+        assert seen("read") == 4
+        // An empty queue reads as zero, and says so again.
+        assert s.read(DATA) == 0
+        assert seen("empty") == 2
+        assert seen("read") == 5
+    }
+}
+
+test "the receive interrupt is raised when it is enabled with data waiting" {
+    provide { Line.Recording(false, false) } {
+        let s = Serial.new(0)
+        assert enqueue(mut s, [1, 2]) == .Ok(2)
+        assert seen("t0") == 0
+        s.write(IER, IER_RDA)?
+        assert seen("t0") == 1
+        // Written again while still pending: nothing more.
+        s.write(IER, IER_RDA)?
+        assert seen("t0") == 1
+        assert s.read(DATA) == 1
+        assert s.read(DATA) == 2
+        s.write(IER, IER_RDA)?
+        assert seen("t0") == 1
+    }
+}
+
+test "the transmit interrupt is raised when it is enabled and after each byte" {
+    provide { Line.Recording(false, false) } {
+        let s = Serial.new(0)
+        s.write(IER, IER_RDA)?
+        assert seen("t0") == 0
+        s.write(IER, IER_THR_EMPTY)?
+        assert seen("t0") == 1
+        assert s.read(IIR) == 0xC2
+        // Reading it cleared what was pending.
+        assert s.read(IIR) == 0xC1
+        s.write(DATA, 0x61)?
+        assert seen("t0") == 2
+        assert s.read(IIR) == IIR_THR_EMPTY | IIR_FIFO
+        // With nothing enabled a byte raises nothing.
+        s.write(IER, 0)?
+        s.write(DATA, 0x62)?
+        assert seen("t0") == 2
+    }
+}
+
+test "only the low four bits of the interrupt enable register are kept" {
+    provide { Line.Recording(false, false) } {
+        let s = Serial.new(0)
+        s.write(IER, 0xFC)?
+        assert s.read(IER) == 0x0C
+        assert seen("t0") == 0
+    }
+}
+
+test "loop mode receives what is written and drops the 65th byte" {
+    provide { Line.Recording(false, false) } {
+        let s = Serial.new(0)
+        s.write(MCR, MCR_LOOP)?
+        s.write(IER, IER_RDA)?
+        s.write(DATA, 0x61)?
+        s.write(DATA, 0x62)?
+        assert seen("t0") == 1
+        assert s.read(DATA) == 0x61
+        assert s.read(DATA) == 0x62
+        for i in 0..64u64 { s.write(DATA, i.to_u8())? }
+        assert s.fifo_capacity() == 0
+        s.write(DATA, 0xEE)?
+        assert s.fifo_capacity() == 0
+        for i in 0..64u64 { assert s.read(DATA) == i.to_u8() }
+        assert s.read(DATA) == 0
+        // Nothing went out, and bytes from outside are not taken.
+        assert seen("sent") == 0 && seen("lost") == 0
+        assert enqueue(mut s, [1, 2, 3]) == .Ok(0)
+        assert s.fifo_capacity() == FIFO_SIZE
+    }
+}
+
+test "the divisor latch replaces the data and interrupt enable registers" {
+    provide { Line.Recording(false, false) } {
+        let s = Serial.new(0)
+        s.write(LCR, LCR_DLAB)?
+        assert s.read(DATA) == BAUD_DIVISOR_LOW
+        assert s.read(IER) == BAUD_DIVISOR_HIGH
+        s.write(DATA, 0x12)?
+        s.write(IER, 0x34)?
+        assert s.read(DATA) == 0x12
+        assert s.read(IER) == 0x34
+        // Neither write went out or enabled anything.
+        assert Seen.log() == ""
+        s.write(LCR, 0x03)?
+        assert s.read(IER) == 0
+        assert s.read(DATA) == 0
+        assert s.state().baud_divisor_low == 0x12 && s.state().baud_divisor_high == 0x34
+    }
+}
+
+test "line control, modem control and scratch hold what is written" {
+    provide { Line.Recording(false, false) } {
+        let s = Serial.new(0)
+        s.write(LCR, 0x12)?
+        s.write(MCR, 0x12)?
+        s.write(SCR, 0x12)?
+        assert s.read(LCR) == 0x12 && s.read(MCR) == 0x12 && s.read(SCR) == 0x12
+    }
+}
+
+test "registers that take no write ignore one, and an offset with none reads zero" {
+    provide { Line.Recording(false, false) } {
+        let s = Serial.new(0)
+        s.write(IIR, 0xFF)?
+        s.write(LSR, 0xFF)?
+        s.write(MSR, 0xFF)?
+        s.write(8, 0xFF)?
+        assert s.state() == SerialState.reset()
+        assert s.read(8) == 0
+        assert s.read(200) == 0
+        assert Seen.log() == ""
+    }
+}
+
+test "in loop mode the modem status follows the modem control outputs" {
+    provide { Line.Recording(false, false) } {
+        let s = Serial.new(0)
+        assert s.read(MSR) == MSR_DSR | MSR_CTS | MSR_DCD
+        s.write(MCR, MCR_LOOP)?
+        assert s.read(MSR) == 0
+        s.write(MCR, MCR_LOOP | MCR_OUT2)?
+        assert s.read(MSR) == MSR_DCD
+        s.write(MCR, MCR_LOOP | MCR_OUT1)?
+        assert s.read(MSR) == MSR_RI
+        s.write(MCR, MCR_LOOP | MCR_DTR | MCR_RTS)?
+        assert s.read(MSR) == MSR_DSR | MSR_CTS
+    }
+}
+
+test "the receive queue takes 64 bytes and no more" {
+    provide { Line.Recording(false, false) } {
+        let s = Serial.new(0)
+        let many: Vec<u8> = []
+        for i in 0..65u64 { many.push(i.to_u8()) }
+        assert enqueue(mut s, many) == .Ok(64)
+        assert s.fifo_capacity() == 0
+        assert enqueue(mut s, []) == .Ok(0)
+        assert enqueue(mut s, [0xEE]) == .Err(.FullFifo)
+        assert s.read(DATA) == 0
+        assert s.fifo_capacity() == 1
+        assert enqueue(mut s, [0xAA, 0xBB]) == .Ok(1)
+        for i in 1..64u64 { assert s.read(DATA) == i.to_u8() }
+        assert s.read(DATA) == 0xAA
+        assert s.read(DATA) == 0
+    }
+}
+
+test "a byte that cannot go out is reported lost and still raises the interrupt" {
+    provide { Line.Recording(true, false) } {
+        let s = Serial.new(0)
+        s.write(IER, IER_THR_EMPTY)?
+        let _ = s.read(IIR)
+        assert write_why(mut s, DATA, 0x61) == .Some(.Output)
+        assert Seen.log() == "t0 x97 lost t0"
+        assert s.read(IIR) == 0xC2
+    }
+}
+
+test "a failed trigger is reported, after the bytes are queued" {
+    provide { Line.Recording(false, true) } {
+        let s = Serial.new(0)
+        // Enabling with nothing waiting raises nothing, so it cannot fail.
+        assert write_why(mut s, IER, IER_RDA) == .None
+        assert enqueue(mut s, [1, 2]) == .Err(.Trigger)
+        assert s.fifo_capacity() == FIFO_SIZE - 2
+        assert write_why(mut s, IER, IER_RDA | IER_THR_EMPTY) == .Some(.Trigger)
+        // A failed trigger wins over a failed output.
+        assert s.read(IIR) == 0xC6
+        assert write_why(mut s, DATA, 0x61) == .Some(.Trigger)
+        assert seen("sent") == 1
+    }
+}
+
+test "a saved state restores the same port" {
+    provide { Line.Recording(false, false) } {
+        let s = Serial.new(0)
+        s.write(SCR, 0x5A)?
+        s.write(LCR, LCR_DLAB)?
+        s.write(DATA, 0x01)?
+        s.write(LCR, 0x03)?
+        assert enqueue(mut s, [9, 8, 7]) == .Ok(3)
+        assert s.read(DATA) == 9
+        let saved = s.state()
+        assert saved.in_buffer == [8, 7]
+        let back = Serial.from_state(1, s.state())?
+        assert back.state() == saved
+        assert back.read(DATA) == 8
+        assert back.read(DATA) == 7
+        assert back.read(SCR) == 0x5A
+        // Nothing was enabled, so restoring raised nothing.
+        assert seen("t1") == 0
+    }
+}
+
+test "a state with more than 64 bytes is refused, and one with 64 is not" {
+    provide { Line.Recording(false, false) } {
+        let st = SerialState.reset()
+        for _ in 0..64u64 { st.in_buffer.push(1) }
+        assert restore_why(st) == .None
+        let over = SerialState.reset()
+        for _ in 0..65u64 { over.in_buffer.push(1) }
+        assert restore_why(over) == .Some(.FullFifo)
+    }
+}
+
+test "a restored port raises each interrupt that was enabled and pending" {
+    provide { Line.Recording(false, false) } {
+        let thre = SerialState.reset()
+        thre.interrupt_enable = IER_THR_EMPTY
+        thre.interrupt_identification = IIR_THR_EMPTY
+        assert restore_why(thre) == .None
+        assert seen("t7") == 1
+        let rda = SerialState.reset()
+        rda.interrupt_enable = IER_RDA
+        rda.interrupt_identification = IIR_RDA
+        rda.in_buffer = [1]
+        assert restore_why(rda) == .None
+        assert seen("t7") == 2
+        let both = SerialState.reset()
+        both.interrupt_enable = IER_RDA | IER_THR_EMPTY
+        both.interrupt_identification = IIR_RDA | IIR_THR_EMPTY
+        assert restore_why(both) == .None
+        assert seen("t7") == 4
+        // Pending but not enabled, and enabled but not pending: nothing.
+        let masked = SerialState.reset()
+        masked.interrupt_identification = IIR_RDA | IIR_THR_EMPTY
+        assert restore_why(masked) == .None
+        let idle = SerialState.reset()
+        idle.interrupt_enable = IER_RDA | IER_THR_EMPTY
+        assert restore_why(idle) == .None
+        assert seen("t7") == 4
+    }
+}
+
+test "a restore that cannot raise its interrupt fails" {
+    provide { Line.Recording(false, true) } {
+        let thre = SerialState.reset()
+        thre.interrupt_enable = IER_THR_EMPTY
+        thre.interrupt_identification = IIR_THR_EMPTY
+        assert restore_why(thre) == .Some(.Trigger)
+    }
+}

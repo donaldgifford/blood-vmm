@@ -1,0 +1,7 @@
+namespace consumer
+
+// A controller built by hand could name a line it was not given.
+pub fn forge_reset_line() -> u32 {
+    let d = vm_superio.I8042 { line: 0 }
+    d.line()
+}

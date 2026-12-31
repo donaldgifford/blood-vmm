@@ -1,0 +1,304 @@
+namespace vm_superio
+
+// A 16550A serial port, as rust-vmm's vm-superio models it: the registers
+// a guest sees, a receive queue of 64 bytes, and two interrupt sources.
+// The port does no I/O of its own. Its interrupt goes through the `Trigger`
+// service in trigger.blood, and its output and events through `Line`.
+
+// Register offsets from the port's base.
+pub const DATA: u8 = 0
+pub const IER: u8 = 1
+pub const IIR: u8 = 2
+pub const LCR: u8 = 3
+pub const MCR: u8 = 4
+pub const LSR: u8 = 5
+pub const MSR: u8 = 6
+pub const SCR: u8 = 7
+/// How many registers a port has, and so the length of its bus range.
+pub const REGISTERS: u64 = 8
+
+/// The most bytes the receive queue holds.
+pub const FIFO_SIZE: u64 = 64
+
+// Interrupt enable bits.
+pub const IER_RDA: u8 = 0x01
+pub const IER_THR_EMPTY: u8 = 0x02
+priv const IER_VALID: u8 = 0x0F
+
+// Interrupt identification bits.
+pub const IIR_FIFO: u8 = 0xC0
+pub const IIR_NONE: u8 = 0x01
+pub const IIR_THR_EMPTY: u8 = 0x02
+pub const IIR_RDA: u8 = 0x04
+
+pub const LCR_DLAB: u8 = 0x80
+
+// Line status bits.
+pub const LSR_DATA_READY: u8 = 0x01
+pub const LSR_EMPTY_THR: u8 = 0x20
+pub const LSR_IDLE: u8 = 0x40
+
+// Modem control bits.
+pub const MCR_DTR: u8 = 0x01
+pub const MCR_RTS: u8 = 0x02
+pub const MCR_OUT1: u8 = 0x04
+pub const MCR_OUT2: u8 = 0x08
+pub const MCR_LOOP: u8 = 0x10
+
+// Modem status bits.
+pub const MSR_CTS: u8 = 0x10
+pub const MSR_DSR: u8 = 0x20
+pub const MSR_RI: u8 = 0x40
+pub const MSR_DCD: u8 = 0x80
+
+/// The divisor for 9600 baud.
+pub const BAUD_DIVISOR_LOW: u8 = 0x0C
+pub const BAUD_DIVISOR_HIGH: u8 = 0x00
+
+/// Something the port tells its surroundings, for counting.
+@derive(Copy, Eq, Show)
+pub enum Event {
+    /// The guest read the data register.
+    BufferRead,
+    /// A byte the guest wrote went out.
+    OutByte,
+    /// A byte the guest wrote could not go out and is lost.
+    TxLostByte,
+    /// A read took the last byte from the receive queue.
+    InBufferEmpty,
+}
+
+/// Where a serial port's bytes go, and who counts what it does. The
+/// program that builds a machine provides a layer. `port` is the number
+/// the port was made with, so one layer can serve several.
+pub shareable service Line {
+    /// Sends one byte out. Returns false when it could not be sent.
+    fn out(port: u32, byte: u8) -> bool;
+    fn event(port: u32, what: Event);
+}
+
+/// Why a call on a port failed.
+@derive(Copy, Eq, Show)
+pub enum Why {
+    /// The interrupt could not be raised.
+    Trigger,
+    /// A byte could not be sent out.
+    Output,
+    /// The receive queue has no room.
+    FullFifo,
+}
+
+@derive(Copy, Eq, Show)
+pub struct Failed { pub why: Why }
+
+/// Everything a port holds, for saving and restoring one.
+@derive(Eq, Show)
+pub struct SerialState {
+    pub baud_divisor_low: u8
+    pub baud_divisor_high: u8
+    pub interrupt_enable: u8
+    pub interrupt_identification: u8
+    pub line_control: u8
+    pub line_status: u8
+    pub modem_control: u8
+    pub modem_status: u8
+    pub scratch: u8
+    pub in_buffer: Vec<u8>
+}
+
+/// A port as it is after reset: 9600 baud, eight-bit words, no interrupt
+/// enabled or pending, and nothing received.
+pub fn SerialState.reset() -> SerialState {
+    SerialState {
+        baud_divisor_low: BAUD_DIVISOR_LOW, baud_divisor_high: BAUD_DIVISOR_HIGH,
+        interrupt_enable: 0, interrupt_identification: IIR_NONE,
+        line_control: 0x03, line_status: LSR_EMPTY_THR | LSR_IDLE,
+        modem_control: MCR_OUT2, modem_status: MSR_DSR | MSR_CTS | MSR_DCD,
+        scratch: 0, in_buffer: [],
+    }
+}
+
+/// A serial port.
+pub struct Serial {
+    priv port: u32
+    priv baud_divisor_low: u8
+    priv baud_divisor_high: u8
+    priv interrupt_enable: u8
+    priv interrupt_identification: u8
+    priv line_control: u8
+    priv line_status: u8
+    priv modem_control: u8
+    priv modem_status: u8
+    priv scratch: u8
+    /// Bytes received and not yet read by the guest, oldest first.
+    priv input: std.VecDeque<u8>
+}
+
+priv fn build(port: u32, st: SerialState) -> Serial {
+    let input: std.VecDeque<u8> = std.VecDeque.with_capacity(FIFO_SIZE)
+    for b in st.in_buffer { input.push_back(b) }
+    Serial {
+        port, baud_divisor_low: st.baud_divisor_low, baud_divisor_high: st.baud_divisor_high,
+        interrupt_enable: st.interrupt_enable, interrupt_identification: st.interrupt_identification,
+        line_control: st.line_control, line_status: st.line_status,
+        modem_control: st.modem_control, modem_status: st.modem_status,
+        scratch: st.scratch, input,
+    }
+}
+
+/// A port after reset. `port` is the number `Line` and `Trigger` are
+/// called with.
+pub fn Serial.new(port: u32) -> Serial { build(port, SerialState.reset()) }
+
+/// A port restored from a saved state. An interrupt that was enabled and
+/// pending when the state was saved is raised again, once for each source.
+pub fn Serial.from_state(port: u32, st: SerialState) -> Serial needs { Trigger } fails { Failed } {
+    if st.in_buffer.len() > FIFO_SIZE { fail Failed { why: .FullFifo } }
+    let s = build(port, st)
+    if s.interrupt_enable & IER_THR_EMPTY != 0 && s.interrupt_identification & IIR_THR_EMPTY != 0 { raise(s)? }
+    if s.interrupt_enable & IER_RDA != 0 && s.interrupt_identification & IIR_RDA != 0 { raise(s)? }
+    s
+}
+
+/// The port's state, to save.
+pub fn Serial.state(s: Serial) -> SerialState {
+    let in_buffer: Vec<u8> = []
+    for i in 0..s.input.len() {
+        match s.input.get(i) { .Some(b) => in_buffer.push(b), .None => () }
+    }
+    SerialState {
+        baud_divisor_low: s.baud_divisor_low, baud_divisor_high: s.baud_divisor_high,
+        interrupt_enable: s.interrupt_enable, interrupt_identification: s.interrupt_identification,
+        line_control: s.line_control, line_status: s.line_status,
+        modem_control: s.modem_control, modem_status: s.modem_status,
+        scratch: s.scratch, in_buffer,
+    }
+}
+
+pub fn Serial.port(s: Serial) -> u32 { s.port }
+
+/// How many more bytes the receive queue takes.
+pub fn Serial.fifo_capacity(s: Serial) -> u64 { FIFO_SIZE - s.input.len() }
+
+priv fn raise(s: Serial) needs { Trigger } fails { Failed } {
+    if !Trigger.trigger(s.port) { fail Failed { why: .Trigger } }
+}
+
+priv fn dlab(s: Serial) -> bool { s.line_control & LCR_DLAB != 0 }
+
+priv fn looped(s: Serial) -> bool { s.modem_control & MCR_LOOP != 0 }
+
+priv fn add_interrupt(mut s: Serial, bit: u8) {
+    s.interrupt_identification = (s.interrupt_identification & ~IIR_NONE) | bit
+}
+
+priv fn del_interrupt(mut s: Serial, bit: u8) {
+    s.interrupt_identification = s.interrupt_identification & ~bit
+    if s.interrupt_identification == 0 { s.interrupt_identification = IIR_NONE }
+}
+
+/// Raises the interrupt for `enable` when it is enabled and not pending.
+priv fn interrupt(mut s: Serial, enable: u8, pending: u8) needs { Trigger } fails { Failed } {
+    if s.interrupt_enable & enable != 0 && s.interrupt_identification & pending == 0 {
+        add_interrupt(mut s, pending)
+        raise(s)?
+    }
+}
+
+priv fn received_data_interrupt(mut s: Serial) needs { Trigger } fails { Failed } { interrupt(mut s, IER_RDA, IIR_RDA)? }
+
+priv fn thr_empty_interrupt(mut s: Serial) needs { Trigger } fails { Failed } { interrupt(mut s, IER_THR_EMPTY, IIR_THR_EMPTY)? }
+
+/// A guest write of `value` to the register at `offset`. A write to a
+/// register that takes none is ignored.
+///
+/// A byte written to the data register goes out through `Line.out`, and the
+/// transmit interrupt follows whether or not it went. In loop mode the byte
+/// is received instead, and dropped when the queue is full.
+pub fn Serial.write(mut s: Serial, offset: u8, value: u8) needs { Line, Trigger } fails { Failed } {
+    if dlab(s) && offset == DATA { s.baud_divisor_low = value; return }
+    if dlab(s) && offset == IER { s.baud_divisor_high = value; return }
+    if offset == DATA {
+        if looped(s) {
+            if s.input.len() < FIFO_SIZE {
+                s.input.push_back(value)
+                s.line_status = s.line_status | LSR_DATA_READY
+                received_data_interrupt(mut s)?
+            }
+            return
+        }
+        let sent = Line.out(s.port, value)
+        Line.event(s.port, if sent { .OutByte } else { .TxLostByte })
+        thr_empty_interrupt(mut s)?
+        if !sent { fail Failed { why: .Output } }
+        return
+    }
+    if offset == IER {
+        s.interrupt_enable = value & IER_VALID
+        // Enabling an interrupt whose cause is already there raises it.
+        if !s.input.is_empty() { received_data_interrupt(mut s)? }
+        thr_empty_interrupt(mut s)?
+        return
+    }
+    if offset == LCR { s.line_control = value }
+    if offset == MCR { s.modem_control = value }
+    if offset == SCR { s.scratch = value }
+}
+
+/// A guest read of the register at `offset`. An offset with no register
+/// reads as zero.
+///
+/// Reading the data register takes the oldest received byte, or zero when
+/// there is none. Reading the interrupt identification register clears
+/// what is pending.
+pub fn Serial.read(mut s: Serial, offset: u8) -> u8 needs { Line } {
+    if dlab(s) && offset == DATA { return s.baud_divisor_low }
+    if dlab(s) && offset == IER { return s.baud_divisor_high }
+    if offset == DATA {
+        del_interrupt(mut s, IIR_RDA)
+        let byte = match s.input.pop_front() { .Some(b) => b, .None => 0 }
+        if s.input.is_empty() {
+            s.line_status = s.line_status & ~LSR_DATA_READY
+            Line.event(s.port, .InBufferEmpty)
+        }
+        Line.event(s.port, .BufferRead)
+        return byte
+    }
+    if offset == IER { return s.interrupt_enable }
+    if offset == IIR {
+        let pending = s.interrupt_identification | IIR_FIFO
+        s.interrupt_identification = IIR_NONE
+        return pending
+    }
+    if offset == LCR { return s.line_control }
+    if offset == MCR { return s.modem_control }
+    if offset == LSR { return s.line_status }
+    if offset == MSR {
+        if !looped(s) { return s.modem_status }
+        // In loop mode the modem control outputs are wired to the status inputs.
+        let msr = s.modem_status & ~(MSR_DSR | MSR_CTS | MSR_RI | MSR_DCD)
+        if s.modem_control & MCR_DTR != 0 { msr = msr | MSR_DSR }
+        if s.modem_control & MCR_RTS != 0 { msr = msr | MSR_CTS }
+        if s.modem_control & MCR_OUT1 != 0 { msr = msr | MSR_RI }
+        if s.modem_control & MCR_OUT2 != 0 { msr = msr | MSR_DCD }
+        return msr
+    }
+    if offset == SCR { return s.scratch }
+    0
+}
+
+/// Gives the port bytes that arrived from outside. Returns how many it
+/// took, which is fewer than `bytes.len()` when the queue filled.
+///
+/// Fails with `FullFifo` when there are bytes and the queue has no room at
+/// all. In loop mode nothing is taken.
+pub fn Serial.enqueue_raw_bytes(mut s: Serial, bytes: [u8]) -> u64 needs { Trigger } fails { Failed } {
+    if looped(s) || bytes.len() == 0 { return 0 }
+    let room = s.fifo_capacity()
+    if room == 0 { fail Failed { why: .FullFifo } }
+    let n = if bytes.len() < room { bytes.len() } else { room }
+    for i in 0..n { s.input.push_back(bytes[i]) }
+    s.line_status = s.line_status | LSR_DATA_READY
+    received_data_interrupt(mut s)?
+    n
+}

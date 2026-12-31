@@ -1,0 +1,10 @@
+given=31
+out=hello from a blood serial port
+interrupts=2
+resets=1
+reads=31
+sent=31
+lost=0
+emptied=1
+exit=halted
+teardown=ok

@@ -1,0 +1,6 @@
+namespace consumer
+
+// Raising the line without a cause the guest can read is the port's to do.
+pub fn raise_by_hand(s: vm_superio.Serial) needs { vm_superio.Line, vm_superio.Trigger } fails { vm_superio.Failed } {
+    vm_superio.raise(s)?
+}

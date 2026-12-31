@@ -1,0 +1,9 @@
+namespace vm_superio
+
+/// A line a device raises: an interrupt, or a request to reset. The
+/// program that builds a machine provides a layer. `line` is the number the
+/// device was made with, so one layer can serve several devices.
+pub shareable service Trigger {
+    /// Raises the line. Returns false when that failed.
+    fn trigger(line: u32) -> bool;
+}

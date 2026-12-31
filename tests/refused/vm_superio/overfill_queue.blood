@@ -1,0 +1,7 @@
+namespace consumer
+
+// The receive queue is reached only through the port, which keeps it to
+// 64 bytes.
+pub fn overfill_queue(s: vm_superio.Serial) -> u64 {
+    s.input.len()
+}
