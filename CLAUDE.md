@@ -12,6 +12,7 @@ A Blood implementation of rust-vmm and the low-level packages it needs. Part of 
 - **Which package is pure Blood, wrapped or blocked:** INV-0005 in `docs/investigation/`.
 - **The packages:** `pkg/`, in the workspace at the repository root, with a guest that uses them in `examples/`. Their gate is `tests/run.sh`, with misuse cases in `tests/refused/` and the C checks in `tests/conformance/`.
 - **Experiments and their records:** `docs/impl/`, `spikes/`, `docs/evidence/`.
+- **The guest kernel:** pinned in `tools/guest-kernel/kernel.lock`. `tools/guest-kernel/fetch.sh` prints its path and downloads it once to `~/.cache/blood-vmm`.
 - **Document tooling:** `docz` through `mise exec -- docz`. Run `docz update` after editing a document.
 
 ## Workflow
