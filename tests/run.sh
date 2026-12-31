@@ -294,7 +294,7 @@ run_refused() {
       dir="${WORK}/refused-${group}-${name}"
       mkdir -p "${dir}/case"
       cp -r "${ROOT}/pkg" "${dir}/pkg"
-      printf 'Workspace {\n    members: [%s, "case"]\n    toolchain: "0.0.26"\n}\n' "${members}" > "${dir}/workspace.blood"
+      printf 'Workspace {\n    members: [%s, "case"]\n    toolchain: "0.0.29"\n}\n' "${members}" > "${dir}/workspace.blood"
       printf 'Package {\n    name: "consumer"\n    version: "0.1.0"\n    deps: [%s]\n}\n' "${deps}" > "${dir}/case/package.blood"
       cp "${HERE}/refused/${group}/${name}.blood" "${dir}/case/lib.blood"
       out="$(cd "${dir}" && blood --db "${dir}.db" check 2>&1 || true)"

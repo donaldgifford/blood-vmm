@@ -39,7 +39,9 @@ Blood is pre-alpha and breaks between releases with no compatibility layer.
 
 - `just blood-docs [VERSION]` fetches that release's docs, skill and notes into `docs/blood/VERSION/`. The directory is ignored by git and shared between worktrees. Run it once per version. The default is the `blood` on PATH.
 - Each release ships `UPGRADE.md` and `api-diff.txt`. `just blood-api-diff [VERSION]` prints both. Read them before upgrading and whenever something that worked stops compiling.
-- To move to a new toolchain: fetch its docs, read the two files, run `just blood-skill VERSION` to update the vendored skill, bump `toolchain` in every `workspace.blood` and `package.blood`, run `just check`, then update the Environment table in INV-0005. Statuses there apply to one compiler.
+- To move to a new toolchain: fetch its docs, read the two files, run `just blood-skill VERSION` to update the vendored skill, bump `toolchain` in every `workspace.blood` and `package.blood`, run `just check`, then update the Environment table in INV-0005 and add a row to Reruns in `docs/evidence/README.md`. Statuses there apply to one compiler.
+- `blood toolchain install VERSION` puts a toolchain beside the one on PATH, and `blood` then runs whichever a manifest pins. `blood rewrite --to VERSION --from OLD`, run in each workspace and spike with `BLOOD_TOOLCHAIN=local`, prints the migration notes that match our code and bumps the pin with `--apply`. A new CLI refuses pins below its own minimum, so go straight to the target release.
+- Three runners write a pin into a workspace they generate: `tests/run.sh`, `spikes/p12/run.sh` and `spikes/p13/run.sh`. Bump them by hand.
 - Look up a symbol with `blood map --sig` and `blood show --docs`. Look up a topic with `blood guide <topic>`. Do not rely on memory or copy signatures into documents.
 
 ## Invariants

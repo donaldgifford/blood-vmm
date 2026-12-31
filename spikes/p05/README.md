@@ -1,6 +1,6 @@
 # P05 • Live KVM control path
 
-Run `./run.sh`. It needs `blood` 0.0.26 and a C compiler with Linux UAPI
+Run `./run.sh`. It needs `blood` 0.0.29 and a C compiler with Linux UAPI
 headers. Without a readable and writable `/dev/kvm` it runs the two error
 cases and reports BLOCKED.
 

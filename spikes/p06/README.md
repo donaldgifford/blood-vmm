@@ -1,6 +1,6 @@
 # P06 • Exit parser and reply lifetime
 
-Run `./run.sh`. It needs `blood` 0.0.26, a C compiler and the Linux UAPI
+Run `./run.sh`. It needs `blood` 0.0.29, a C compiler and the Linux UAPI
 headers. It makes no KVM call.
 
 `ws/parser` reads one exit record from a vCPU run page and returns an owned
