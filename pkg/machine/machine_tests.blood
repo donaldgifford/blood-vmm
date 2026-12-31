@@ -57,7 +57,7 @@ priv const BAD_RANGE: i32 = -4
 priv const BAD_LOAD: i32 = -5
 
 /// Loads `prog` at `ENTRY` in the machine around this call and runs vCPU 0.
-priv fn boot_in(prog: Vec<u8>, stop: StopHandle) -> Result<Outcome, i32> needs { Machine } {
+priv fn boot_in(prog: Vec<u8>, stop: Control) -> Result<Outcome, i32> needs { Machine } {
     let loaded = try { Machine.load(ENTRY, prog)?; true } catch { vm_memory.OutOfRange { .. } => false }
     if !loaded { return .Err(BAD_LOAD) }
     try { .Ok(Machine.run(0, .RealMode { entry: ENTRY }, buses()?, stop)?) } catch {
@@ -67,7 +67,7 @@ priv fn boot_in(prog: Vec<u8>, stop: StopHandle) -> Result<Outcome, i32> needs {
     }
 }
 
-priv fn boot(ram: Vec<Ram>, prog: Vec<u8>, stop: StopHandle, t: Teardown) -> Result<Outcome, i32> needs { kvm.Host, vmm_sys.Os, vm_device.Devices } {
+priv fn boot(ram: Vec<Ram>, prog: Vec<u8>, stop: Control, t: Teardown) -> Result<Outcome, i32> needs { kvm.Host, vmm_sys.Os, vm_device.Devices } {
     try {
         provide { Machine.Up(ram, t) } { boot_in(prog, stop) }
     } catch {
@@ -77,8 +77,16 @@ priv fn boot(ram: Vec<Ram>, prog: Vec<u8>, stop: StopHandle, t: Teardown) -> Res
     }
 }
 
+/// `boot` with a control of its own.
+priv fn boot_new(ram: Vec<Ram>, prog: Vec<u8>, sig: kvm.StopSignal, t: Teardown) -> Result<Outcome, i32> needs { kvm.Host, vmm_sys.Os, vm_device.Devices } {
+    let c = Control.new(sig)
+    let result = boot(ram, prog, c, t)
+    c.release()
+    result
+}
+
 /// Runs vCPU 0 twice in one machine. Returns the second run's error number.
-priv fn twice(stop: StopHandle, t: Teardown) -> i32 needs { kvm.Host, vmm_sys.Os, vm_device.Devices } {
+priv fn twice(stop: Control, t: Teardown) -> i32 needs { kvm.Host, vmm_sys.Os, vm_device.Devices } {
     try {
         provide { Machine.Up(small(), t) } {
             if boot_in([0xF4], stop) != .Ok(.Halted) { return -9 }
@@ -91,11 +99,18 @@ priv fn twice(stop: StopHandle, t: Teardown) -> i32 needs { kvm.Host, vmm_sys.Os
     }
 }
 
-/// Boots with a new stop handle and reports teardown failures as an error.
+priv fn twice_new(sig: kvm.StopSignal, t: Teardown) -> i32 needs { kvm.Host, vmm_sys.Os, vm_device.Devices } {
+    let c = Control.new(sig)
+    let code = twice(c, t)
+    c.release()
+    code
+}
+
+/// Boots with a new control and reports teardown failures as an error.
 priv fn guest(ram: Vec<Ram>, prog: Vec<u8>) -> Result<Outcome, i32> needs { kvm.Host, vmm_sys.Os, vm_device.Devices } {
     let sig = try { kvm.StopSignal.block(10)? } catch { std.os.Errno { code } => return .Err(code) }
     let t = Teardown.new()
-    let result = boot(ram, prog, StopHandle.new(sig), t)
+    let result = boot_new(ram, prog, sig, t)
     if t.failed() != 0 { return .Err(vmm_sys.EIO) }
     result
 }
@@ -112,7 +127,7 @@ priv fn code_out() -> Vec<u8> { [0xB0, 0x42, 0xE6, 0xE9, 0xF4] }
 
 /// Starts vCPU 0 at `entry` with a stop already asked, so the guest is
 /// never entered. Returns the error number, or zero.
-priv fn entry_code(entry: u64, stop: StopHandle, t: Teardown) -> i32 needs { kvm.Host, vmm_sys.Os, vm_device.Devices } {
+priv fn entry_code(entry: u64, stop: Control, t: Teardown) -> i32 needs { kvm.Host, vmm_sys.Os, vm_device.Devices } {
     try {
         provide { Machine.Up(small(), t) } {
             try { if Machine.run(0, .RealMode { entry }, Buses.new(), stop)? == .Stopped { 0 } else { -9 } } catch {
@@ -140,7 +155,7 @@ priv fn ram_checks(ram: Vec<Ram>, t: Teardown) -> bool needs { kvm.Host, vmm_sys
 
 /// Puts `value` at `put`, runs `code`, and returns the byte at `get`, or
 /// zero when the guest did not halt.
-priv fn shared_ram(ram: Vec<Ram>, prog: Vec<u8>, put: u64, value: u8, get: u64, stop: StopHandle, t: Teardown) -> u8 needs { kvm.Host, vmm_sys.Os, vm_device.Devices } fails { std.os.Errno, kvm.WrongApi, vm_memory.BadRegion, vm_memory.OutOfRange } {
+priv fn shared_ram(ram: Vec<Ram>, prog: Vec<u8>, put: u64, value: u8, get: u64, stop: Control, t: Teardown) -> u8 needs { kvm.Host, vmm_sys.Os, vm_device.Devices } fails { std.os.Errno, kvm.WrongApi, vm_memory.BadRegion, vm_memory.OutOfRange } {
     provide { Machine.Up(ram, t) } {
         Machine.load(put, [value])?
         let outcome = boot_in(prog, stop)
@@ -148,6 +163,85 @@ priv fn shared_ram(ram: Vec<Ram>, prog: Vec<u8>, put: u64, value: u8, get: u64, 
         Machine.read(get, mut back[0..1])?
         if outcome == .Ok(.Halted) { back[0] } else { 0 }
     }
+}
+
+priv fn shared_ram_new(ram: Vec<Ram>, prog: Vec<u8>, put: u64, value: u8, get: u64, sig: kvm.StopSignal, t: Teardown) -> u8 needs { kvm.Host, vmm_sys.Os, vm_device.Devices } fails { std.os.Errno, kvm.WrongApi, vm_memory.BadRegion, vm_memory.OutOfRange } {
+    let c = Control.new(sig)
+    let got = try { shared_ram(ram, prog, put, value, get, c, t)? } catch {
+        std.os.Errno { code } => { c.release(); fail std.os.Errno { code } }
+        kvm.WrongApi { got } => { c.release(); fail kvm.WrongApi { got } }
+        vm_memory.BadRegion { why } => { c.release(); fail vm_memory.BadRegion { why } }
+        vm_memory.OutOfRange { gpa } => { c.release(); fail vm_memory.OutOfRange { gpa } }
+    }
+    c.release()
+    got
+}
+
+/// A stop asked before any session: the outcome, whether the control read
+/// as stopping before and after the request, and whether the session was
+/// over afterwards.
+priv fn stopped_first(sig: kvm.StopSignal, t: Teardown) -> (Result<Outcome, i32>, bool, bool, bool) needs { kvm.Host, vmm_sys.Os, vm_device.Devices } {
+    let c = Control.new(sig)
+    let before = c.stopping()
+    // No worker is running, so nothing is sent.
+    c.stop()
+    let after = c.stopping()
+    let result = boot(small(), code_out(), c, t)
+    let over = c.over()
+    c.release()
+    (result, before, after, over)
+}
+
+priv fn entry_codes(sig: kvm.StopSignal, t: Teardown) -> (i32, i32) needs { kvm.Host, vmm_sys.Os, vm_device.Devices } {
+    let c = Control.new(sig)
+    c.stop()
+    let past = entry_code(0x10000, c, t)
+    let edge = entry_code(0xFFFF, c, t)
+    c.release()
+    (past, edge)
+}
+
+/// A worker for the fake host: boots the halting guest under `c`. Returns
+/// 1 for halted, 2 for stopped and 0 for anything else.
+priv fn fake_worker(c: Control, t: Teardown) -> u64 needs { kvm.Host, vmm_sys.Os, vm_device.Devices } {
+    match boot(small(), code_out(), c, t) { .Ok(.Halted) => 1, .Ok(.Stopped) => 2, _ => 0 }
+}
+
+/// Asks for a pause, then starts a worker, so the worker parks before it
+/// first enters the guest. Once it has parked, resumes or stops it.
+/// Returns what the worker returned, plus 10 when the guest had been
+/// entered by the time the worker was seen parked.
+priv fn park_first(sig: kvm.StopSignal, t: Teardown, stop: bool) -> u64 needs { kvm.Host, vmm_sys.Os, vm_device.Devices, vmm_sys.Audit, std.tasks.Tasks } {
+    let c = Control.new(sig)
+    let n = c.ask_pause()
+    let got = scope {
+        let w = fork { fake_worker(c, t) }
+        while !c.has_parked(n) { }
+        let entered: u64 = if vmm_sys.Audit.trace().contains("run:") { 10 } else { 0 }
+        if stop { c.stop() } else { c.resume() }
+        w.join_ok() + entered
+    }
+    c.release()
+    got
+}
+
+/// Requests made with no worker, then one run. Returns the worker code.
+priv fn asked_first(sig: kvm.StopSignal, t: Teardown, then_stop: bool) -> u64 needs { kvm.Host, vmm_sys.Os, vm_device.Devices } {
+    let c = Control.new(sig)
+    let _ = c.ask_pause()
+    if then_stop { c.stop() } else { c.resume() }
+    let got = fake_worker(c, t)
+    c.release()
+    got
+}
+
+/// A pause asked of a session that has already ended.
+priv fn pause_after_end(sig: kvm.StopSignal, t: Teardown) -> (u64, bool) needs { kvm.Host, vmm_sys.Os, vm_device.Devices } {
+    let c = Control.new(sig)
+    let got = fake_worker(c, t)
+    let paused = c.pause()
+    c.release()
+    (got, paused)
 }
 
 // ─── Against the fake host ──────────────────────────────────────────
@@ -201,7 +295,7 @@ test "fake: a failed slot removal is counted and the VM closes before the RAM is
             vmm_sys.Audit.fail_at(kvm.AT_DELETE_SLOT, 1, vmm_sys.EFAULT)
             let sig = kvm.StopSignal.block(10)?
             let t = Teardown.new()
-            assert boot(small(), code_out(), StopHandle.new(sig), t) == .Ok(.Halted)
+            assert boot_new(small(), code_out(), sig, t) == .Ok(.Halted)
             assert t.failed() == 1
             assert vmm_sys.Audit.trace().contains("FAILED_delete:0 close:102 unmap:16384 close:101")
             assert vmm_sys.Audit.dangling() == 0
@@ -218,7 +312,7 @@ test "fake: a failed unmap and a failed close are each counted and the rest is r
                 vmm_sys.Audit.fail_at(point, 2, vmm_sys.EIO)
                 let sig = kvm.StopSignal.block(10)?
                 let t = Teardown.new()
-                assert boot(small(), code_out(), StopHandle.new(sig), t) == .Ok(.Halted)
+                assert boot_new(small(), code_out(), sig, t) == .Ok(.Halted)
                 assert t.failed() == 1
                 assert vmm_sys.Audit.faults_fired() == 1
                 assert vmm_sys.Audit.trace().contains("delete:0")
@@ -271,7 +365,7 @@ test "fake: a vCPU that fails to close is reported by the run" {
             vmm_sys.Audit.fail_at(vmm_sys.AT_CLOSE, 1, vmm_sys.EIO)
             let sig = kvm.StopSignal.block(10)?
             let t = Teardown.new()
-            assert boot(small(), code_out(), StopHandle.new(sig), t) == .Err(vmm_sys.EIO)
+            assert boot_new(small(), code_out(), sig, t) == .Err(vmm_sys.EIO)
             // The machine's own teardown was clean.
             assert t.failed() == 0
             assert Seen.log() == "w1@0/1=66"
@@ -283,19 +377,74 @@ test "fake: a stop asked before the run is honoured without entering the guest" 
     provide { vmm_sys.Ledger.Memory } {
         provide { vmm_sys.Os.Fake, kvm.Host.Fake, Devices.Recording } {
             let sig = kvm.StopSignal.block(10)?
-            let stop = StopHandle.new(sig)
-            assert !stop.requested()
-            // No worker is running, so nothing is sent.
-            assert stop.request() == 0
-            assert stop.requested()
             let t = Teardown.new()
-            assert boot(small(), code_out(), stop, t) == .Ok(.Stopped)
+            let (result, before, after, over) = stopped_first(sig, t)
+            assert result == .Ok(.Stopped)
+            assert !before && after && over
             assert t.failed() == 0
             let trace = vmm_sys.Audit.trace()
             assert trace.contains("accept:10")
             assert !trace.contains("run:")
             assert !trace.contains("send:")
             assert Seen.log() == ""
+            assert clean()
+        }
+    }
+}
+
+test "fake: a worker asked to pause parks before it enters the guest, and a resume lets it run" {
+    provide { vmm_sys.Ledger.Memory } {
+        provide { vmm_sys.Os.Fake, kvm.Host.Fake, Devices.Recording, std.tasks.PoolTasks } {
+            let sig = kvm.StopSignal.block(10)?
+            let t = Teardown.new()
+            assert park_first(sig, t, false) == 1
+            assert t.failed() == 0
+            assert Seen.log() == "w1@0/1=66"
+            assert clean()
+        }
+    }
+}
+
+test "fake: a stop reaches a parked worker, which ends without entering the guest" {
+    provide { vmm_sys.Ledger.Memory } {
+        provide { vmm_sys.Os.Fake, kvm.Host.Fake, Devices.Recording, std.tasks.PoolTasks } {
+            let sig = kvm.StopSignal.block(10)?
+            let t = Teardown.new()
+            assert park_first(sig, t, true) == 2
+            assert t.failed() == 0
+            assert !vmm_sys.Audit.trace().contains("run:")
+            assert Seen.log() == ""
+            assert clean()
+        }
+    }
+}
+
+test "fake: the last request before the run is the one that counts" {
+    provide { vmm_sys.Ledger.Memory } {
+        provide { vmm_sys.Os.Fake, kvm.Host.Fake, Devices.Recording } {
+            let sig = kvm.StopSignal.block(10)?
+            let t = Teardown.new()
+            // A pause and then a resume: the guest runs.
+            assert asked_first(sig, t, false) == 1
+            assert Seen.log() == "w1@0/1=66"
+            // A pause and then a stop: it does not.
+            assert asked_first(sig, t, true) == 2
+            assert Seen.log() == "w1@0/1=66"
+            // No worker was running, so no signal was sent.
+            assert !vmm_sys.Audit.trace().contains("send:")
+            assert clean()
+        }
+    }
+}
+
+test "fake: a pause asked after the session ended reports that it did not happen" {
+    provide { vmm_sys.Ledger.Memory } {
+        provide { vmm_sys.Os.Fake, kvm.Host.Fake, Devices.Recording } {
+            let sig = kvm.StopSignal.block(10)?
+            let t = Teardown.new()
+            let (got, paused) = pause_after_end(sig, t)
+            assert got == 1
+            assert !paused
             assert clean()
         }
     }
@@ -316,11 +465,10 @@ test "fake: real mode setup refuses an entry above 64 KiB" {
     provide { vmm_sys.Ledger.Memory } {
         provide { vmm_sys.Os.Fake, kvm.Host.Fake, Devices.Recording } {
             let sig = kvm.StopSignal.block(10)?
-            let stop = StopHandle.new(sig)
-            assert stop.request() == 0
             let t = Teardown.new()
-            assert entry_code(0x10000, stop, t) == vmm_sys.EINVAL
-            assert entry_code(0xFFFF, stop, t) == 0
+            let (past, edge) = entry_codes(sig, t)
+            assert past == vmm_sys.EINVAL
+            assert edge == 0
             assert t.failed() == 0
             assert vmm_sys.Audit.trace().contains("regs:65535")
             assert !vmm_sys.Audit.trace().contains("regs:65536")
@@ -387,7 +535,7 @@ test "kvm: the guest and the machine see the same RAM" {
         let t = Teardown.new()
         // mov al, [0x2000]; out 0xE9, al; mov byte [0x3FFF], 0x77; hlt
         let code: Vec<u8> = [0xA0, 0x00, 0x20, 0xE6, 0xE9, 0xC6, 0x06, 0xFF, 0x3F, 0x77, 0xF4]
-        assert shared_ram(small(), code, 0x2000, 0x5A, 0x3FFF, StopHandle.new(sig), t)? == 0x77
+        assert shared_ram_new(small(), code, 0x2000, 0x5A, 0x3FFF, sig, t)? == 0x77
         assert Seen.log() == "w1@0/1=90"
         assert t.failed() == 0
     }
@@ -401,7 +549,7 @@ test "kvm: a guest in two regions runs code in one and writes the other" {
         let ram: Vec<Ram> = [Ram { gpa: 0, len: 0x2000 }, Ram { gpa: 0x4000, len: 0x1000 }]
         // mov byte [0x4800], 0x33; mov al, [0x4800]; out 0xE9, al; hlt
         let code: Vec<u8> = [0xC6, 0x06, 0x00, 0x48, 0x33, 0xA0, 0x00, 0x48, 0xE6, 0xE9, 0xF4]
-        assert shared_ram(ram, code, 0x1800, 0, 0x4800, StopHandle.new(sig), t)? == 0x33
+        assert shared_ram_new(ram, code, 0x1800, 0, 0x4800, sig, t)? == 0x33
         assert Seen.log() == "w1@0/1=51"
         assert t.failed() == 0
     }
@@ -412,7 +560,7 @@ test "kvm: a vCPU number runs once in a machine" {
     provide { vmm_sys.Os.Live, kvm.Host.Live, Devices.Recording } {
         let sig = kvm.StopSignal.block(10)?
         let t = Teardown.new()
-        assert twice(StopHandle.new(sig), t) == vmm_sys.EEXIST
+        assert twice_new(sig, t) == vmm_sys.EEXIST
         assert t.failed() == 0
     }
 }
@@ -434,7 +582,7 @@ test "kvm: fifty machines leave the lowest free descriptor where it was" {
 /// The worker's side of a stop: a machine whose guest spins. Returns 100
 /// for a stopped guest and a clean teardown, plus the stop signals still
 /// pending once the sender has finished.
-priv fn spin_worker(stop: StopHandle, sent: std.sync.Atomic<u8>) -> u64 needs { kvm.Host, vmm_sys.Os } {
+priv fn spin_worker(stop: Control, sent: std.sync.Atomic<u8>) -> u64 needs { kvm.Host, vmm_sys.Os } {
     // Block here too: the test runner started this thread earlier.
     let sig = try { kvm.StopSignal.block(10)? } catch { std.os.Errno { .. } => return 0 }
     let t = Teardown.new()
@@ -445,11 +593,19 @@ priv fn spin_worker(stop: StopHandle, sent: std.sync.Atomic<u8>) -> u64 needs { 
 }
 
 @tag("kvm")
-test "kvm: a spinning guest is stopped through the handle from another thread" {
+test "kvm: a spinning guest is stopped through the control from another thread" {
     provide { vmm_sys.Os.Live, kvm.Host.Live, std.tasks.PoolTasks } {
         for round in 0..20u64 {
             let sig = kvm.StopSignal.block(10)?
-            let stop = StopHandle.new(sig)
+            let got = stop_round(sig, round)
+            // At most one signal can arrive after the run has ended.
+            assert got == 100 || got == 101
+        }
+    }
+}
+
+priv fn stop_round(sig: kvm.StopSignal, round: u64) -> u64 needs { kvm.Host, vmm_sys.Os, std.tasks.Tasks } {
+            let stop = Control.new(sig)
             let sent = std.sync.Atomic.new(0u8)
             let got = scope {
                 let t = fork { spin_worker(stop, sent) }
@@ -457,13 +613,110 @@ test "kvm: a spinning guest is stopped through the handle from another thread" {
                 // setup, and well into the run.
                 let burn: u64 = 0
                 for i in 0..(round * round * 20000) { burn = burn + i }
-                let code = if burn >= 0 { stop.request() } else { -1 }
+                if burn >= 0 { stop.stop() }
                 sent.store(1, .SeqCst)
-                let result = t.join_ok()
-                if code == 0 { result } else { 0 }
+                t.join_ok()
             }
-            // At most one signal can arrive after the run has ended.
-            assert got == 100 || got == 101
+            stop.release()
+            got
+}
+
+/// A device that counts writes, for a guest that writes on every pass.
+priv layer Devices.Counting(seen: std.sync.Atomic<u64>): vm_device.Devices {
+    fn read(device: u32, offset: u64, mut data: [u8]) {
+        for i in 0..data.len() { data[i] = 0 }
+    }
+    fn write(device: u32, offset: u64, data: [u8]) { let _ = seen.fetch_add(1, .SeqCst) }
+}
+
+/// `mov al, 0x42; out 0xE9, al; jmp` back to the `out`
+priv fn writing() -> Vec<u8> { [0xB0, 0x42, 0xE6, 0xE9, 0xEB, 0xFC] }
+
+/// The worker's side of a paused session. Returns as `spin_worker` does.
+priv fn paused_worker(prog: Vec<u8>, c: Control, seen: std.sync.Atomic<u64>, sent: std.sync.Atomic<u8>) -> u64 needs { kvm.Host, vmm_sys.Os } {
+    let sig = try { kvm.StopSignal.block(10)? } catch { std.os.Errno { .. } => return 0 }
+    let t = Teardown.new()
+    let result = provide { Devices.Counting(seen) } { boot(small(), prog, c, t) }
+    while sent.load(.SeqCst) == 0 { }
+    let late = sig.take()
+    if result == .Ok(.Stopped) && t.failed() == 0 { 100 + late } else { 0 }
+}
+
+/// What a controller saw over a session it paused `rounds` times.
+@derive(Copy)
+priv struct Paused { worker: u64, paused: u64, ran: u64, resumed: u64 }
+
+/// How many times a wait may poll before it gives up.
+priv const PATIENCE: u64 = 2000000000
+
+/// Pauses and resumes a writing guest. During each pause it waits and
+/// compares the write count. After each resume it waits for a new write.
+priv fn pause_writing(sig: kvm.StopSignal, rounds: u64) -> Paused needs { kvm.Host, vmm_sys.Os, std.tasks.Tasks } {
+    let c = Control.new(sig)
+    let seen = std.sync.Atomic.new(0u64)
+    let sent = std.sync.Atomic.new(0u8)
+    let p = Paused { worker: 0, paused: 0, ran: 0, resumed: 0 }
+    scope {
+        let w = fork { paused_worker(writing(), c, seen, sent) }
+        for round in 0..rounds {
+            if c.pause() { p.paused = p.paused + 1 }
+            let before = seen.load(.SeqCst)
+            let burn: u64 = 0
+            for i in 0..(20000 + round * 10000) { burn = burn + i }
+            if burn >= 0 && seen.load(.SeqCst) != before { p.ran = p.ran + 1 }
+            c.resume()
+            let polls: u64 = 0
+            while seen.load(.SeqCst) == before && polls < PATIENCE { polls = polls + 1 }
+            if seen.load(.SeqCst) != before { p.resumed = p.resumed + 1 }
         }
+        c.stop()
+        sent.store(1, .SeqCst)
+        p.worker = w.join_ok()
+    }
+    c.release()
+    p
+}
+
+/// Pauses and resumes a guest that never exits, so that only the signal
+/// gets the worker out, and stops it while it is parked.
+priv fn pause_spinning(sig: kvm.StopSignal, rounds: u64) -> Paused needs { kvm.Host, vmm_sys.Os, std.tasks.Tasks } {
+    let c = Control.new(sig)
+    let seen = std.sync.Atomic.new(0u64)
+    let sent = std.sync.Atomic.new(0u8)
+    let p = Paused { worker: 0, paused: 0, ran: 0, resumed: 0 }
+    scope {
+        let w = fork { paused_worker([0xEB, 0xFE], c, seen, sent) }
+        for _ in 0..rounds {
+            if c.pause() { p.paused = p.paused + 1 }
+            c.resume()
+        }
+        if c.pause() { p.paused = p.paused + 1 }
+        c.stop()
+        sent.store(1, .SeqCst)
+        p.worker = w.join_ok()
+    }
+    c.release()
+    p
+}
+
+@tag("kvm")
+test "kvm: a paused guest does not run, and a resumed one goes on" {
+    provide { vmm_sys.Os.Live, kvm.Host.Live, std.tasks.PoolTasks } {
+        let sig = kvm.StopSignal.block(10)?
+        let p = pause_writing(sig, 30)
+        assert p.paused == 30
+        assert p.ran == 0
+        assert p.resumed == 30
+        assert p.worker == 100 || p.worker == 101
+    }
+}
+
+@tag("kvm")
+test "kvm: a guest that never exits is paused, resumed and stopped while parked" {
+    provide { vmm_sys.Os.Live, kvm.Host.Live, std.tasks.PoolTasks } {
+        let sig = kvm.StopSignal.block(10)?
+        let p = pause_spinning(sig, 30)
+        assert p.paused == 31
+        assert p.worker == 100 || p.worker == 101
     }
 }

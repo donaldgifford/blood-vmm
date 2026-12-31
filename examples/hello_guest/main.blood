@@ -7,6 +7,9 @@ namespace hello_guest
 //   hello_guest cycles   1,000 machines in one process. Even ones halt.
 //                        Odd ones spin and are stopped from another thread.
 //                        The output has the fields P11 reports.
+//   hello_guest pauses   one guest that writes on every pass, paused and
+//                        resumed 100 times from another thread, then
+//                        stopped. The output has the fields P12 reports.
 
 priv const ENTRY: u64 = 0x1000
 priv const RAM_LEN: u64 = 0x4000
@@ -15,12 +18,16 @@ priv const STOP_SIGNAL: i32 = 10
 
 priv const WARMUP: u64 = 20
 priv const CYCLES: u64 = 1000
+priv const PAUSES: u64 = 100
 
 /// `mov al, 0x42; out 0xE9, al; hlt`
 priv fn halting() -> Vec<u8> { [0xB0, 0x42, 0xE6, 0xE9, 0xF4] }
 
 /// `mov al, 0x42; out 0xE9, al; jmp $`
 priv fn spinning() -> Vec<u8> { [0xB0, 0x42, 0xE6, 0xE9, 0xEB, 0xFE] }
+
+/// `mov al, 0x42; out 0xE9, al; jmp` back to the `out`
+priv fn writing() -> Vec<u8> { [0xB0, 0x42, 0xE6, 0xE9, 0xEB, 0xFC] }
 
 priv const OUT_LINE: str = "exit=io_out port=233 width=1 count=1 data=66\n"
 
@@ -79,7 +86,7 @@ priv fn failed(code: i32, step: str) -> str { "errno=$code step=$step\n" }
 /// read back: it refuses any other API version, and `RealMode` is the start
 /// it was asked for. The vCPU never leaves the machine, so this program
 /// cannot read its registers.
-priv fn transcript(prog: Vec<u8>, stop: machine.StopHandle) -> str needs { machine.Machine, Log } {
+priv fn transcript(prog: Vec<u8>, stop: machine.Control) -> str needs { machine.Machine, Log } {
     let loaded = try { machine.Machine.load(ENTRY, prog)?; true } catch { vm_memory.OutOfRange { .. } => false }
     if !loaded { return failed(vmm_sys.EINVAL, "load") }
     let run_len = try { machine.Machine.run_len()? } catch { std.os.Errno { code } => return failed(code, "run_len") }
@@ -96,7 +103,7 @@ priv fn transcript(prog: Vec<u8>, stop: machine.StopHandle) -> str needs { machi
 /// Builds a machine, runs `prog` in it and tears it down. A layer takes
 /// its teardown counter and its flag as parameters, not as locals, which
 /// is why this is a function.
-priv fn session(prog: Vec<u8>, stop: machine.StopHandle, heard: std.sync.Atomic<u8>, t: machine.Teardown) -> str needs { kvm.Host, vmm_sys.Os } {
+priv fn session(prog: Vec<u8>, stop: machine.Control, heard: std.sync.Atomic<u8>, t: machine.Teardown) -> str needs { kvm.Host, vmm_sys.Os } {
     let text = try {
         provide { Devices.Console(heard) } {
             provide { machine.Machine.Up([machine.Ram { gpa: 0, len: RAM_LEN }], t) } { transcript(prog, stop) }
@@ -111,7 +118,10 @@ priv fn session(prog: Vec<u8>, stop: machine.StopHandle, heard: std.sync.Atomic<
 
 priv fn trace() -> str needs { kvm.Host, vmm_sys.Os } {
     let sig = try { kvm.StopSignal.block(STOP_SIGNAL)? } catch { std.os.Errno { code } => return failed(code, "block") }
-    session(halting(), machine.StopHandle.new(sig), std.sync.Atomic.new(0u8), machine.Teardown.new())
+    let control = machine.Control.new(sig)
+    let text = session(halting(), control, std.sync.Atomic.new(0u8), machine.Teardown.new())
+    control.release()
+    text
 }
 
 // ─── Cycles ─────────────────────────────────────────────────────────
@@ -124,7 +134,7 @@ priv fn ends_well(text: str, last: str) -> bool {
 /// The worker's side of a stopped cycle. It owns the whole machine.
 /// Returns 1 when the guest was stopped and torn down cleanly, plus 2 for
 /// each stop signal that was still on its way when the run ended.
-priv fn worker(stop: machine.StopHandle, heard: std.sync.Atomic<u8>, sent: std.sync.Atomic<u8>) -> u64 needs { kvm.Host, vmm_sys.Os } {
+priv fn worker(stop: machine.Control, heard: std.sync.Atomic<u8>, sent: std.sync.Atomic<u8>) -> u64 needs { kvm.Host, vmm_sys.Os } {
     // The pool started this thread before main blocked the signal.
     let sig = try { kvm.StopSignal.block(STOP_SIGNAL)? } catch { std.os.Errno { .. } => { heard.store(2, .SeqCst); return 0 } }
     let text = session(spinning(), stop, heard, machine.Teardown.new())
@@ -137,25 +147,30 @@ priv fn worker(stop: machine.StopHandle, heard: std.sync.Atomic<u8>, sent: std.s
 
 /// One machine whose guest never halts, stopped from this thread once its
 /// first write has been seen. Returns what the worker returned, or zero
-/// when the stop could not be sent.
+/// when the guest never wrote.
 priv fn stop_cycle(sig: kvm.StopSignal, spin: u64) -> u64 needs { kvm.Host, vmm_sys.Os, std.tasks.Tasks } {
-    let stop = machine.StopHandle.new(sig)
+    let stop = machine.Control.new(sig)
     let heard = std.sync.Atomic.new(0u8)
     let sent = std.sync.Atomic.new(0u8)
-    scope {
+    let got = scope {
         let t = fork { worker(stop, heard, sent) }
         while heard.load(.SeqCst) == 0 { }
         let burn: u64 = 0
         for i in 0..spin { burn = burn + i }
-        let code = if burn >= 0 { stop.request() } else { -1 }
+        if burn >= 0 { stop.stop() }
         sent.store(1, .SeqCst)
         let got = t.join_ok()
-        if code == 0 && heard.load(.SeqCst) == 1 { got } else { 0 }
+        if heard.load(.SeqCst) == 1 { got } else { 0 }
     }
+    stop.release()
+    got
 }
 
 priv fn halt_cycle(sig: kvm.StopSignal) -> bool needs { kvm.Host, vmm_sys.Os } {
-    ends_well(session(halting(), machine.StopHandle.new(sig), std.sync.Atomic.new(0u8), machine.Teardown.new()), "exit=hlt\n")
+    let control = machine.Control.new(sig)
+    let text = session(halting(), control, std.sync.Atomic.new(0u8), machine.Teardown.new())
+    control.release()
+    ends_well(text, "exit=hlt\n")
 }
 
 priv fn fd_count() -> u64 needs { std.sys.Fs } fails { std.sys.IoError } {
@@ -200,6 +215,85 @@ priv fn cycles() -> str needs { kvm.Host, vmm_sys.Os, std.tasks.Tasks, std.sys.F
     "${out}cycles=$CYCLES\nbad=$bad\nfirst_bad=$first_bad\nworkers_joined=$workers\nlate_signals=$late\nleftover_signals=${sig.take()}\nfd_growth=${fd_max - fds0}\nmap_growth=${map_max - maps0}\n"
 }
 
+// ─── Pauses ─────────────────────────────────────────────────────────
+
+/// A console that only counts its writes, for a guest that never stops
+/// writing.
+priv layer Devices.Ticker(ticks: std.sync.Atomic<u64>): vm_device.Devices {
+    fn read(device: u32, offset: u64, mut data: [u8]) {
+        for i in 0..data.len() { data[i] = 0 }
+    }
+    fn write(device: u32, offset: u64, data: [u8]) { let _ = ticks.fetch_add(1, .SeqCst) }
+}
+
+/// Loads the writing guest in the machine around this call and serves it.
+priv fn ticking_run(control: machine.Control) -> str needs { machine.Machine } {
+    let loaded = try { machine.Machine.load(ENTRY, writing())?; true } catch { vm_memory.OutOfRange { .. } => false }
+    if !loaded { return failed(vmm_sys.EINVAL, "load") }
+    try { outcome_line(machine.Machine.run(0, .RealMode { entry: ENTRY }, buses()?, control)?) } catch {
+        std.os.Errno { code } => failed(code, "run")
+        kvm.BadExit { .. } => failed(vmm_sys.EINVAL, "exit")
+        vm_device.BadRange { .. } => failed(vmm_sys.EINVAL, "bus")
+    }
+}
+
+priv fn ticking(control: machine.Control, ticks: std.sync.Atomic<u64>, t: machine.Teardown) -> str needs { kvm.Host, vmm_sys.Os } {
+    let text = try {
+        provide { Devices.Ticker(ticks) } {
+            provide { machine.Machine.Up([machine.Ram { gpa: 0, len: RAM_LEN }], t) } { ticking_run(control) }
+        }
+    } catch {
+        std.os.Errno { code } => failed(code, "machine")
+        kvm.WrongApi { .. } => failed(vmm_sys.EINVAL, "api")
+        vm_memory.BadRegion { .. } => failed(vmm_sys.EINVAL, "ram")
+    }
+    if t.failed() == 0 { "${text}teardown=ok\n" } else { "${text}teardown=failed:${t.failed()}\n" }
+}
+
+/// The worker's side of the paused session. It owns the whole machine.
+/// Returns 1 when the session ended as stopped with a clean teardown, plus
+/// 2 for each stop signal that was still on its way when it ended.
+priv fn pause_worker(control: machine.Control, ticks: std.sync.Atomic<u64>, sent: std.sync.Atomic<u8>) -> u64 needs { kvm.Host, vmm_sys.Os } {
+    let sig = try { kvm.StopSignal.block(STOP_SIGNAL)? } catch { std.os.Errno { .. } => return 0 }
+    let text = ticking(control, ticks, machine.Teardown.new())
+    while sent.load(.SeqCst) == 0 { }
+    let late = sig.take()
+    if text == "exit=stopped\nteardown=ok\n" { 1 + 2 * late } else { 2 * late }
+}
+
+/// How many times a wait may poll before it gives up.
+priv const PATIENCE: u64 = 2000000000
+
+priv fn pauses() -> str needs { kvm.Host, vmm_sys.Os, std.tasks.Tasks } fails { std.os.Errno } {
+    let sig = kvm.StopSignal.block(STOP_SIGNAL)?
+    let control = machine.Control.new(sig)
+    let ticks = std.sync.Atomic.new(0u64)
+    let sent = std.sync.Atomic.new(0u8)
+    let paused: u64 = 0
+    let ran: u64 = 0
+    let resumed: u64 = 0
+    let got = scope {
+        let w = fork { pause_worker(control, ticks, sent) }
+        for round in 0..PAUSES {
+            if control.pause() { paused = paused + 1 }
+            let before = ticks.load(.SeqCst)
+            let burn: u64 = 0
+            for i in 0..(20000 + round * 2000) { burn = burn + i }
+            if burn >= 0 && ticks.load(.SeqCst) != before { ran = ran + 1 }
+            control.resume()
+            let polls: u64 = 0
+            while ticks.load(.SeqCst) == before && polls < PATIENCE { polls = polls + 1 }
+            if ticks.load(.SeqCst) != before { resumed = resumed + 1 }
+        }
+        control.stop()
+        sent.store(1, .SeqCst)
+        w.join_ok()
+    }
+    control.release()
+    let ended = if got % 2 == 1 { "stopped_clean" } else { "bad" }
+    "pauses=$PAUSES\npaused=$paused\nran_while_paused=$ran\nresumed=$resumed\nsession=$ended\nlate_signals=${got / 2}\nleftover_signals=${sig.take()}\n"
+}
+
 pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs } {
     let args = std.os.args()
     let what = if args.len() > 0 { args[0].clone() } else { "trace" }
@@ -212,9 +306,13 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs } {
                     std.os.Errno { code } => failed(code, "block")
                 }
             }
+        } else if what == "pauses" {
+            provide { std.tasks.PoolTasks } {
+                try { pauses()? } catch { std.os.Errno { code } => failed(code, "block") }
+            }
         } else { trace() }
     }
     // With nowhere to write, the exit status is all that is left to say so.
     let wrote = try { std.sys.Stdio.write_out(text)?; true } catch { std.sys.IoError { .. } => false }
-    if wrote && !text.contains("errno=") && !text.contains("teardown=failed") { 0 } else { 1 }
+    if wrote && !text.contains("errno=") && !text.contains("teardown=failed") && !text.contains("session=bad") { 0 } else { 1 }
 }

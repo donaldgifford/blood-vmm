@@ -10,7 +10,7 @@ pub enum Outcome {
     Halted,
     /// The guest shut down or reset.
     Shutdown,
-    /// A stop was requested through the handle.
+    /// A stop was requested through the control.
     Stopped,
     FailEntry { reason: u64, cpu: u32 },
     InternalError { suberror: u32 },
@@ -96,27 +96,29 @@ priv fn dispatch(event: kvm.Event, move owed: Option<kvm.Reply>, buses: Buses) -
     }
 }
 
-/// Runs a vCPU on this thread until the guest halts or shuts down, the
-/// handle asks for a stop, or KVM reports something the loop cannot go on
-/// from.
-priv fn drive(mut v: kvm.Vcpu, buses: Buses, stop: StopHandle) -> Outcome needs { kvm.Host, vmm_sys.Os, vm_device.Devices } fails { std.os.Errno, kvm.BadExit } {
+/// Serves a vCPU on this thread until the guest halts or shuts down, the
+/// control asks for a stop, or KVM reports something the loop cannot go on
+/// from. While the control asks for a pause, the worker is parked.
+priv fn drive(mut v: kvm.Vcpu, buses: Buses, c: Control) -> Outcome needs { kvm.Host, vmm_sys.Os, vm_device.Devices } fails { std.os.Errno, kvm.BadExit } {
     // Lets the stop signal in while the guest runs, and only then.
-    v.accept(stop.signal)?
-    enter(stop)
-    let outcome = try { run_loop(mut v, buses, stop)? } catch {
-        std.os.Errno { code } => { let _ = leave(stop); fail std.os.Errno { code } }
-        kvm.BadExit { why } => { let _ = leave(stop); fail kvm.BadExit { why } }
+    v.accept(c.signal)?
+    enter(c)
+    let outcome = try { session(mut v, buses, c)? } catch {
+        std.os.Errno { code } => { leave(c); fail std.os.Errno { code } }
+        kvm.BadExit { why } => { leave(c); fail kvm.BadExit { why } }
     }
-    let _ = leave(stop)
+    leave(c)
     outcome
 }
 
-priv fn run_loop(mut v: kvm.Vcpu, buses: Buses, stop: StopHandle) -> Outcome needs { kvm.Host, vmm_sys.Os, vm_device.Devices } fails { std.os.Errno, kvm.BadExit } {
+priv fn session(mut v: kvm.Vcpu, buses: Buses, c: Control) -> Outcome needs { kvm.Host, vmm_sys.Os, vm_device.Devices } fails { std.os.Errno, kvm.BadExit } {
     loop {
-        // Checked before every entry, so a stop asked while this thread was
+        // Read before every entry, so a request made while this thread was
         // outside KVM_RUN is seen without the signal.
-        if stop.requested() { return .Stopped }
+        match next(c) { .Stop => return .Stopped, .Enter => () }
         let (event, owed) = v.run()?.split()
+        // The signal that interrupted the run is still pending.
+        if event == .Interrupted { let _ = c.signal.take() }
         match dispatch(event, move owed, buses) {
             .Some(outcome) => return outcome
             .None => ()
