@@ -186,7 +186,8 @@ Start with a fixed x86 boot protocol and one known kernel build. Agree on RAM ra
 <!--docz:tasks:start-->
 #### Tasks
 
-- [ ] Pin the kernel image, initramfs, command line and checksums.
+- [ ] Pin the kernel image, initramfs, command line and checksums. Decided on 2026-12-31: boot the uncompressed kernel that Firecracker publishes for its CI first, pinned by checksum, because it is known to work with a serial port and an i8042 reset. Then boot this host's NixOS kernel. No kernel is built from source.
+- [x] Generate `kvm_bindings` before it grows. [PKG-08](../evidence/pkg-08.md).
 - [ ] Freeze the memory map.
 - [ ] Build `linux_loader` with its own example.
 - [ ] Extend the x86_64 setup module in `machine` for CPU mode, CPUID, interrupts and timers.

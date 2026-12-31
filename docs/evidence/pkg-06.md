@@ -84,7 +84,7 @@ A guest that writes one byte to a port 1,048,560 times and then halts was run th
 
 ## Not covered
 
-- **`kvm_bindings` is still hand-written.** [DESIGN-0002](../design/0002-repository-layout-and-package-boundaries.md) specifies the generator and leaves its language as open question 2. The C oracle in `tests/conformance/kvm_abi` compares every item with the kernel headers until then.
+- **`kvm_bindings` was still hand-written** when this was recorded, and [PKG-08](pkg-08.md) generates it. [DESIGN-0002](../design/0002-repository-layout-and-package-boundaries.md) specifies the generator and leaves its language as open question 2. The C oracle in `tests/conformance/kvm_abi` compares every item with the kernel headers until then.
 - **The timing programs are not in the repository.** The lookup, exit and thread numbers above came from scratch programs and one host. A spike that keeps them would make them repeatable.
 - **kvm-ioctls was not read.** The comparison for the exit path is with a C loop, not with rust-vmm.
 - **Thousands of machines at once.** Every measurement here is one machine at a time.

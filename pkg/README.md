@@ -5,7 +5,7 @@ The Blood packages of blood-vmm. Each is tested by itself. The package map and t
 | Package | What it holds | Depends on |
 | --- | --- | --- |
 | `vmm_sys` | Owned descriptors and mappings over one host service, with a live layer and a fake layer | nothing |
-| `kvm_bindings` | The KVM requests, layouts, run page offsets, capability IDs and exit reasons the first guest needs, for x86_64. Hand-written, checked against the kernel headers | nothing |
+| `kvm_bindings` | The KVM requests, layouts, run page offsets, capability IDs and exit reasons the first guest needs, for x86_64. Generated from the kernel headers by `tools/kvm-bindgen`, and checked again by a separate C oracle | nothing |
 | `kvm` | The KVM device, a VM, a slot that borrows its RAM, a vCPU with typed exits and replies, and the stop signal | `vmm_sys`, `kvm_bindings` |
 | `vm_memory` | Guest RAM: regions with guest addresses, and a set of them found by binary search. An access may cross adjacent regions | `vmm_sys` |
 | `vm_device` | A bus of address ranges that do not overlap, kept in address order and found by binary search, and the service devices answer through | nothing |
