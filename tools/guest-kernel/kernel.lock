@@ -1,0 +1,5 @@
+# The guest kernel Phase 3 boots. One line: name, size in bytes, SHA-256, URL.
+# It is the uncompressed x86_64 kernel that Firecracker publishes for its CI,
+# built from that project's guest config. tools/guest-kernel/fetch.sh
+# downloads it once and refuses a file with another size or hash.
+vmlinux-6.18.69 27956848 a511a79233110a04fd1b5488cf9eb39730b19ac32048786b36ec2051574e21d0 https://s3.amazonaws.com/spec.ccfc.min/firecracker-ci/20261230-4c4355622379-0/x86_64/vmlinux-6.18.69
