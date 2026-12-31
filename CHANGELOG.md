@@ -59,6 +59,7 @@ this project adheres to [Semantic Versioning](https://semver.org/).
 - Record P13 and its result for vm_allocator
 - Record the audit against rust-vmm and its fixes
 - Record vm_superio as Pure
+- Track what vm_superio leaves for later phases
 
 ### Performance
 
