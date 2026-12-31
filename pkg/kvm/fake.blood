@@ -12,6 +12,17 @@ pub const AT_SET_REGS: u8 = 21
 pub const AT_RUN: u8 = 22
 /// Not a failure: the next API version query returns the injected code.
 pub const AT_API_VALUE: u8 = 23
+pub const AT_IRQ_CHIP: u8 = 24
+pub const AT_PIT: u8 = 25
+pub const AT_IRQ_LINE: u8 = 26
+pub const AT_CPUID: u8 = 27
+pub const AT_MSRS: u8 = 28
+pub const AT_LAPIC: u8 = 29
+pub const AT_FPU: u8 = 30
+/// Not a failure: the next `set_msrs` sets one register fewer than asked.
+pub const AT_MSRS_SHORT: u8 = 31
+/// Not a failure: the next supported CPUID reports the injected leaf count.
+pub const AT_CPUID_COUNT: u8 = 32
 
 pub const FAKE_RUN_LEN: u64 = 8192
 priv const FAKE_DATA_AT: u64 = 4096
@@ -50,6 +61,57 @@ pub layer Host.Fake: Host needs { vmm_sys.Ledger } {
     }
     fn set_tss_addr(key: Key, vm: i32, addr: u64) fails { std.os.Errno } {
         vmm_sys.Ledger.note("tss", addr)
+    }
+    fn set_identity_map_addr(key: Key, vm: i32, addr: u64) fails { std.os.Errno } {
+        vmm_sys.Ledger.note("identity", addr)
+    }
+    fn create_irq_chip(key: Key, vm: i32) fails { std.os.Errno } {
+        refuse(AT_IRQ_CHIP)?
+        vmm_sys.Ledger.note("irqchip", 0)
+    }
+    fn create_pit2(key: Key, vm: i32, flags: u32) fails { std.os.Errno } {
+        refuse(AT_PIT)?
+        vmm_sys.Ledger.note("pit", flags.to_u64())
+    }
+    fn set_irq_line(key: Key, vm: i32, irq: u32, level: u32) -> i32 {
+        let code = vmm_sys.Ledger.fault(AT_IRQ_LINE)
+        if code != 0 { return code }
+        vmm_sys.Ledger.note(if level != 0 { "raise" } else { "lower" }, irq.to_u64())
+        0
+    }
+    /// Two leaves: the vendor leaf and the feature leaf.
+    fn supported_cpuid(key: Key, kvm: i32) -> kvm_bindings.x86_64.Cpuid fails { std.os.Errno } {
+        refuse(AT_CPUID)?
+        let cpuid = kvm_bindings.x86_64.Cpuid.zero()
+        cpuid.entries[0].eax = 1
+        cpuid.entries[1].function = 1
+        cpuid.entries[1].ecx = 0x200
+        let other = vmm_sys.Ledger.fault(AT_CPUID_COUNT)
+        cpuid.nent = if other != 0 { other.to_u32() } else { 2 }
+        cpuid
+    }
+    fn set_cpuid2(key: Key, vcpu: i32, cpuid: kvm_bindings.x86_64.Cpuid) fails { std.os.Errno } {
+        refuse(AT_CPUID)?
+        vmm_sys.Ledger.note("cpuid", cpuid.nent.to_u64())
+    }
+    fn set_msrs(key: Key, vcpu: i32, msrs: kvm_bindings.x86_64.Msrs) -> u32 fails { std.os.Errno } {
+        refuse(AT_MSRS)?
+        if vmm_sys.Ledger.fault(AT_MSRS_SHORT) != 0 && msrs.nmsrs > 0 { return msrs.nmsrs - 1 }
+        vmm_sys.Ledger.note("msrs", msrs.nmsrs.to_u64())
+        msrs.nmsrs
+    }
+    fn get_lapic(key: Key, vcpu: i32) -> kvm_bindings.x86_64.LapicState fails { std.os.Errno } {
+        refuse(AT_LAPIC)?
+        kvm_bindings.x86_64.LapicState.zero()
+    }
+    fn set_lapic(key: Key, vcpu: i32, lapic: kvm_bindings.x86_64.LapicState) fails { std.os.Errno } {
+        refuse(AT_LAPIC)?
+        // The delivery modes of LINT0 and LINT1.
+        vmm_sys.Ledger.note("lapic", lapic.regs[0x351].to_u64() * 256 + lapic.regs[0x361].to_u64())
+    }
+    fn set_fpu(key: Key, vcpu: i32, fpu: kvm_bindings.x86_64.Fpu) fails { std.os.Errno } {
+        refuse(AT_FPU)?
+        vmm_sys.Ledger.note("fpu", fpu.fcw.to_u64())
     }
     fn set_slot(key: Key, vm: i32, slot: u32, gpa: u64, len: u64, addr: u64) -> i32 {
         let code = vmm_sys.Ledger.fault(if len == 0 { AT_DELETE_SLOT } else { AT_SET_SLOT })

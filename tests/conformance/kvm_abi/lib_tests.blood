@@ -49,13 +49,32 @@ test "sizes and alignments match C" {
         assert std.mem.align_of<kvm_bindings.x86_64.SignalMask>() == Oracle.alignof(6)
         assert Oracle.signal_mask_sigset_offset() == 4
         assert kvm_bindings.x86_64.KVM_API_VERSION == Oracle.api_version()
+        // The structures the boot requests take.
+        assert std.mem.size_of<kvm_bindings.x86_64.CpuidEntry>() == Oracle.sizeof(7)
+        assert std.mem.align_of<kvm_bindings.x86_64.CpuidEntry>() == Oracle.alignof(7)
+        assert std.mem.size_of<kvm_bindings.x86_64.MsrEntry>() == Oracle.sizeof(9)
+        assert std.mem.align_of<kvm_bindings.x86_64.MsrEntry>() == Oracle.alignof(9)
+        assert std.mem.size_of<kvm_bindings.x86_64.Fpu>() == Oracle.sizeof(11)
+        assert std.mem.align_of<kvm_bindings.x86_64.Fpu>() == Oracle.alignof(11)
+        assert std.mem.size_of<kvm_bindings.x86_64.LapicState>() == Oracle.sizeof(12)
+        assert std.mem.align_of<kvm_bindings.x86_64.LapicState>() == Oracle.alignof(12)
+        assert std.mem.size_of<kvm_bindings.x86_64.PitConfig>() == Oracle.sizeof(13)
+        assert std.mem.align_of<kvm_bindings.x86_64.PitConfig>() == Oracle.alignof(13)
+        assert std.mem.size_of<kvm_bindings.x86_64.IrqLevel>() == Oracle.sizeof(14)
+        assert std.mem.align_of<kvm_bindings.x86_64.IrqLevel>() == Oracle.alignof(14)
+        // C ends these two with a flexible array, so its size is the header
+        // alone. The Blood layout appends a fixed number of entries.
+        assert std.mem.size_of<kvm_bindings.x86_64.Cpuid>() == Oracle.sizeof(8) + kvm_bindings.x86_64.CPUID_ENTRIES * Oracle.sizeof(7)
+        assert std.mem.align_of<kvm_bindings.x86_64.Cpuid>() == Oracle.alignof(8)
+        assert std.mem.size_of<kvm_bindings.x86_64.Msrs>() == Oracle.sizeof(10) + kvm_bindings.x86_64.MSR_ENTRIES * Oracle.sizeof(9)
+        assert std.mem.align_of<kvm_bindings.x86_64.Msrs>() == Oracle.alignof(10)
     }
 }
 
 test "request numbers, capability IDs and exit reasons match C" {
     provide { Oracle } {
         assert Oracle.constant_count() == CONSTANT_COUNT
-        for i in 0..27 {
+        for i in 0..41 {
             assert Oracle.constant(i.to_u32()) == constant(i.to_u32())
         }
     }
@@ -196,5 +215,83 @@ test "run page offsets match C" {
         for i in 0..16 {
             assert Oracle.offset(i.to_u32()) == offset(i.to_u32())
         }
+    }
+}
+
+priv fn cpuid_entry(i: u32) -> kvm_bindings.x86_64.CpuidEntry {
+    kvm_bindings.x86_64.CpuidEntry { function: 0xE0000000 + i, index: 0xE1000000 + i, flags: 0xE2000000 + i, eax: 0xE3000000 + i, ebx: 0xE4000000 + i, ecx: 0xE5000000 + i, edx: 0xE6000000 + i, padding: [0; 3] }
+}
+
+test "CPUID table: C to Blood and back, to the last entry" {
+    provide { Oracle } {
+        let c = kvm_bindings.x86_64.Cpuid.zero()
+        Oracle.fill_cpuid(mut c, 256)
+        assert c.nent == 256
+        for i in [0u64, 1, 128, 255] {
+            let want = cpuid_entry(i.to_u32())
+            let got = c.entries[i]
+            assert got.function == want.function && got.index == want.index && got.flags == want.flags
+            assert got.eax == want.eax && got.ebx == want.ebx && got.ecx == want.ecx && got.edx == want.edx
+        }
+        let mine = kvm_bindings.x86_64.Cpuid.zero()
+        mine.nent = 256
+        for i in 0..256u64 { mine.entries[i] = cpuid_entry(i.to_u32()) }
+        assert Oracle.check_cpuid(mine, 256) == 0
+        // An entry one place off is seen.
+        mine.entries[255] = cpuid_entry(254)
+        assert Oracle.check_cpuid(mine, 256) == 257
+    }
+}
+
+test "register table: C to Blood and back, to the last entry" {
+    provide { Oracle } {
+        let m = kvm_bindings.x86_64.Msrs.zero()
+        Oracle.fill_msrs(mut m, 16)
+        assert m.nmsrs == 16
+        assert m.entries[0].index == 0xF0000000 && m.entries[0].data == 0xF100000000000000
+        assert m.entries[15].index == 0xF000000F && m.entries[15].data == 0xF10000000000000F
+        let mine = kvm_bindings.x86_64.Msrs.zero()
+        mine.nmsrs = 16
+        for i in 0..16u64 { mine.entries[i] = kvm_bindings.x86_64.MsrEntry { index: 0xF0000000 + i.to_u32(), reserved: 0, data: 0xF100000000000000 + i } }
+        assert Oracle.check_msrs(mine, 16) == 0
+    }
+}
+
+test "FPU state: C to Blood and back" {
+    provide { Oracle } {
+        let f = kvm_bindings.x86_64.Fpu.zero()
+        Oracle.fill_fpu(mut f)
+        assert f.fpr[0] == 0x5A && f.fpr[127] == 0x25
+        assert f.fcw == 0x1234 && f.fsw == 0x5678 && f.ftwx == 0x9A && f.last_opcode == 0xBCDE
+        assert f.last_ip == 0x0102030405060708 && f.last_dp == 0x1112131415161718
+        assert f.xmm[0] == 1 && f.xmm[254] == 255 && f.xmm[255] == 0
+        assert f.mxcsr == 0x21222324
+        let mine = kvm_bindings.x86_64.Fpu.zero()
+        for i in 0..128u64 { mine.fpr[i] = i.to_u8() ^ 0x5A }
+        mine.fcw = 0x1234
+        mine.fsw = 0x5678
+        mine.ftwx = 0x9A
+        mine.last_opcode = 0xBCDE
+        mine.last_ip = 0x0102030405060708
+        mine.last_dp = 0x1112131415161718
+        for i in 0..256u64 { mine.xmm[i] = ((i + 1) & 0xFF).to_u8() }
+        mine.mxcsr = 0x21222324
+        assert Oracle.check_fpu(mine) == 0
+    }
+}
+
+test "local APIC page, timer configuration and interrupt level: C to Blood and back" {
+    provide { Oracle } {
+        let l = kvm_bindings.x86_64.LapicState.zero()
+        Oracle.fill_lapic(mut l)
+        assert l.regs[0] == 3 && l.regs[0x350] == 0x33 && l.regs[1023] == 0xFC
+        let mine = kvm_bindings.x86_64.LapicState.zero()
+        for i in 0..1024u64 { mine.regs[i] = ((i * 7 + 3) & 0xFF).to_u8() }
+        assert Oracle.check_lapic(mine) == 0
+        let p = kvm_bindings.x86_64.PitConfig.zero()
+        p.flags = 0x51525354
+        assert Oracle.check_pit_config(p) == 0
+        assert Oracle.check_irq_level(kvm_bindings.x86_64.IrqLevel { irq: 0x31323334, level: 0x41424344 }) == 0
+        assert Oracle.check_irq_level(kvm_bindings.x86_64.IrqLevel { irq: 0x41424344, level: 0x31323334 }) == 1
     }
 }

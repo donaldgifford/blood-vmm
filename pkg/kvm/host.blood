@@ -21,6 +21,18 @@ pub shareable service Host {
     fn run_len(key: Key, kvm: i32) -> u64 fails { std.os.Errno };
     fn create_vm(key: Key, kvm: i32) -> i32 fails { std.os.Errno };
     fn set_tss_addr(key: Key, vm: i32, addr: u64) fails { std.os.Errno };
+    fn set_identity_map_addr(key: Key, vm: i32, addr: u64) fails { std.os.Errno };
+    fn create_irq_chip(key: Key, vm: i32) fails { std.os.Errno };
+    fn create_pit2(key: Key, vm: i32, flags: u32) fails { std.os.Errno };
+    /// Returns zero, or the error number.
+    fn set_irq_line(key: Key, vm: i32, irq: u32, level: u32) -> i32;
+    fn supported_cpuid(key: Key, kvm: i32) -> kvm_bindings.x86_64.Cpuid fails { std.os.Errno };
+    fn set_cpuid2(key: Key, vcpu: i32, cpuid: kvm_bindings.x86_64.Cpuid) fails { std.os.Errno };
+    /// Returns how many registers the kernel set, from the front.
+    fn set_msrs(key: Key, vcpu: i32, msrs: kvm_bindings.x86_64.Msrs) -> u32 fails { std.os.Errno };
+    fn get_lapic(key: Key, vcpu: i32) -> kvm_bindings.x86_64.LapicState fails { std.os.Errno };
+    fn set_lapic(key: Key, vcpu: i32, lapic: kvm_bindings.x86_64.LapicState) fails { std.os.Errno };
+    fn set_fpu(key: Key, vcpu: i32, fpu: kvm_bindings.x86_64.Fpu) fails { std.os.Errno };
     /// A zero `len` removes the slot. Returns zero, or the error number.
     fn set_slot(key: Key, vm: i32, slot: u32, gpa: u64, len: u64, addr: u64) -> i32;
     fn create_vcpu(key: Key, vm: i32, id: u32) -> i32 fails { std.os.Errno };
@@ -56,7 +68,20 @@ priv fn sigset_of(signal: i32) -> SigSet {
     s
 }
 
+/// One 64-bit value passed by address, as `KVM_SET_IDENTITY_MAP_ADDR` takes.
+@repr(C) @derive(Copy)
+priv struct Word { value: u64 }
+
 priv shareable extern service Raw {
+    fn ioctl_u64(fd: i32, request: u64, ...value: Word) -> i32 fails { std.os.Errno } = "ioctl";
+    fn ioctl_pit(fd: i32, request: u64, ...value: kvm_bindings.x86_64.PitConfig) -> i32 fails { std.os.Errno } = "ioctl";
+    fn ioctl_irq(fd: i32, request: u64, ...value: kvm_bindings.x86_64.IrqLevel) -> i32 fails { std.os.Errno } = "ioctl";
+    fn ioctl_cpuid(fd: i32, request: u64, ...value: kvm_bindings.x86_64.Cpuid) -> i32 fails { std.os.Errno } = "ioctl";
+    fn ioctl_cpuid_out(fd: i32, request: u64, ...mut value: kvm_bindings.x86_64.Cpuid) -> i32 fails { std.os.Errno } = "ioctl";
+    fn ioctl_msrs(fd: i32, request: u64, ...value: kvm_bindings.x86_64.Msrs) -> i32 fails { std.os.Errno } = "ioctl";
+    fn ioctl_lapic(fd: i32, request: u64, ...value: kvm_bindings.x86_64.LapicState) -> i32 fails { std.os.Errno } = "ioctl";
+    fn ioctl_lapic_out(fd: i32, request: u64, ...mut value: kvm_bindings.x86_64.LapicState) -> i32 fails { std.os.Errno } = "ioctl";
+    fn ioctl_fpu(fd: i32, request: u64, ...value: kvm_bindings.x86_64.Fpu) -> i32 fails { std.os.Errno } = "ioctl";
     fn ioctl_word(fd: i32, request: u64, ...arg: u64) -> i32 fails { std.os.Errno } = "ioctl";
     fn ioctl_region(fd: i32, request: u64, ...value: kvm_bindings.x86_64.MemoryRegion) -> i32 fails { std.os.Errno } = "ioctl";
     fn ioctl_regs(fd: i32, request: u64, ...value: kvm_bindings.x86_64.Regs) -> i32 fails { std.os.Errno } = "ioctl";
@@ -88,6 +113,46 @@ pub layer Host.Live: Host needs { Raw } {
     }
     fn set_tss_addr(key: Key, vm: i32, addr: u64) fails { std.os.Errno } {
         let _ = Raw.ioctl_word(vm, kvm_bindings.x86_64.KVM_SET_TSS_ADDR, addr)?
+    }
+    fn set_identity_map_addr(key: Key, vm: i32, addr: u64) fails { std.os.Errno } {
+        let _ = Raw.ioctl_u64(vm, kvm_bindings.x86_64.KVM_SET_IDENTITY_MAP_ADDR, Word { value: addr })?
+    }
+    fn create_irq_chip(key: Key, vm: i32) fails { std.os.Errno } {
+        let _ = Raw.ioctl_word(vm, kvm_bindings.x86_64.KVM_CREATE_IRQCHIP, 0)?
+    }
+    fn create_pit2(key: Key, vm: i32, flags: u32) fails { std.os.Errno } {
+        let config = kvm_bindings.x86_64.PitConfig.zero()
+        config.flags = flags
+        let _ = Raw.ioctl_pit(vm, kvm_bindings.x86_64.KVM_CREATE_PIT2, config)?
+    }
+    fn set_irq_line(key: Key, vm: i32, irq: u32, level: u32) -> i32 {
+        let line = kvm_bindings.x86_64.IrqLevel { irq, level }
+        try { let _ = Raw.ioctl_irq(vm, kvm_bindings.x86_64.KVM_IRQ_LINE, line)?; 0 } catch { std.os.Errno { code } => code }
+    }
+    fn supported_cpuid(key: Key, kvm: i32) -> kvm_bindings.x86_64.Cpuid fails { std.os.Errno } {
+        // The kernel reads `nent` as the room there is and writes back how
+        // many leaves it filled.
+        let cpuid = kvm_bindings.x86_64.Cpuid.zero()
+        cpuid.nent = kvm_bindings.x86_64.CPUID_ENTRIES.to_u32()
+        let _ = Raw.ioctl_cpuid_out(kvm, kvm_bindings.x86_64.KVM_GET_SUPPORTED_CPUID, mut cpuid)?
+        cpuid
+    }
+    fn set_cpuid2(key: Key, vcpu: i32, cpuid: kvm_bindings.x86_64.Cpuid) fails { std.os.Errno } {
+        let _ = Raw.ioctl_cpuid(vcpu, kvm_bindings.x86_64.KVM_SET_CPUID2, cpuid)?
+    }
+    fn set_msrs(key: Key, vcpu: i32, msrs: kvm_bindings.x86_64.Msrs) -> u32 fails { std.os.Errno } {
+        Raw.ioctl_msrs(vcpu, kvm_bindings.x86_64.KVM_SET_MSRS, msrs)?.to_u32()
+    }
+    fn get_lapic(key: Key, vcpu: i32) -> kvm_bindings.x86_64.LapicState fails { std.os.Errno } {
+        let lapic = kvm_bindings.x86_64.LapicState.zero()
+        let _ = Raw.ioctl_lapic_out(vcpu, kvm_bindings.x86_64.KVM_GET_LAPIC, mut lapic)?
+        lapic
+    }
+    fn set_lapic(key: Key, vcpu: i32, lapic: kvm_bindings.x86_64.LapicState) fails { std.os.Errno } {
+        let _ = Raw.ioctl_lapic(vcpu, kvm_bindings.x86_64.KVM_SET_LAPIC, lapic)?
+    }
+    fn set_fpu(key: Key, vcpu: i32, fpu: kvm_bindings.x86_64.Fpu) fails { std.os.Errno } {
+        let _ = Raw.ioctl_fpu(vcpu, kvm_bindings.x86_64.KVM_SET_FPU, fpu)?
     }
     fn set_slot(key: Key, vm: i32, slot: u32, gpa: u64, len: u64, addr: u64) -> i32 {
         let reg = kvm_bindings.x86_64.MemoryRegion { slot, flags: 0, guest_phys_addr: gpa, memory_size: len, userspace_addr: addr }

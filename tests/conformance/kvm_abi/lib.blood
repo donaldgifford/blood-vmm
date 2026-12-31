@@ -3,11 +3,11 @@ namespace kvm_abi
 // Compares kvm_bindings with the kernel headers through a C oracle. The C
 // is linked into this test package only, never into kvm_bindings.
 
-priv const CONSTANT_COUNT: u32 = 27
+priv const CONSTANT_COUNT: u32 = 41
 
 /// The named constants, in oracle.c's order.
 priv fn constant(index: u32) -> u64 {
-    let table: [u64; 27] = [
+    let table: [u64; 41] = [
         kvm_bindings.x86_64.KVM_GET_API_VERSION,
         kvm_bindings.x86_64.KVM_CREATE_VM,
         kvm_bindings.x86_64.KVM_CHECK_EXTENSION,
@@ -35,6 +35,20 @@ priv fn constant(index: u32) -> u64 {
         kvm_bindings.x86_64.KVM_EXIT_INTERNAL_ERROR.to_u64(),
         kvm_bindings.x86_64.KVM_EXIT_IO_IN.to_u64(),
         kvm_bindings.x86_64.KVM_EXIT_IO_OUT.to_u64(),
+        kvm_bindings.x86_64.KVM_GET_SUPPORTED_CPUID,
+        kvm_bindings.x86_64.KVM_SET_CPUID2,
+        kvm_bindings.x86_64.KVM_SET_MSRS,
+        kvm_bindings.x86_64.KVM_SET_FPU,
+        kvm_bindings.x86_64.KVM_GET_LAPIC,
+        kvm_bindings.x86_64.KVM_SET_LAPIC,
+        kvm_bindings.x86_64.KVM_CREATE_IRQCHIP,
+        kvm_bindings.x86_64.KVM_CREATE_PIT2,
+        kvm_bindings.x86_64.KVM_IRQ_LINE,
+        kvm_bindings.x86_64.KVM_CAP_IRQCHIP,
+        kvm_bindings.x86_64.KVM_CAP_PIT2,
+        kvm_bindings.x86_64.KVM_CAP_EXT_CPUID,
+        kvm_bindings.x86_64.KVM_PIT_SPEAKER_DUMMY.to_u64(),
+        kvm_bindings.x86_64.KVM_APIC_REG_SIZE,
     ]
     table[index.to_u64()]
 }
@@ -84,4 +98,14 @@ priv extern service Oracle {
     fn fill_run_mmio(mut r: kvm_bindings.x86_64.Run) = "abi_fill_run_mmio";
     fn check_run_mmio(r: kvm_bindings.x86_64.Run) -> i32 = "abi_check_run_mmio";
     fn segment_nonzero_bytes(s: kvm_bindings.x86_64.Segment) -> i32 = "abi_segment_nonzero_bytes";
+    fn fill_cpuid(mut c: kvm_bindings.x86_64.Cpuid, n: u32) = "abi_fill_cpuid";
+    fn check_cpuid(c: kvm_bindings.x86_64.Cpuid, n: u32) -> i32 = "abi_check_cpuid";
+    fn fill_msrs(mut m: kvm_bindings.x86_64.Msrs, n: u32) = "abi_fill_msrs";
+    fn check_msrs(m: kvm_bindings.x86_64.Msrs, n: u32) -> i32 = "abi_check_msrs";
+    fn fill_fpu(mut f: kvm_bindings.x86_64.Fpu) = "abi_fill_fpu";
+    fn check_fpu(f: kvm_bindings.x86_64.Fpu) -> i32 = "abi_check_fpu";
+    fn fill_lapic(mut l: kvm_bindings.x86_64.LapicState) = "abi_fill_lapic";
+    fn check_lapic(l: kvm_bindings.x86_64.LapicState) -> i32 = "abi_check_lapic";
+    fn check_pit_config(p: kvm_bindings.x86_64.PitConfig) -> i32 = "abi_check_pit_config";
+    fn check_irq_level(l: kvm_bindings.x86_64.IrqLevel) -> i32 = "abi_check_irq_level";
 }

@@ -8,6 +8,7 @@ pub const O_RDWR: i32 = 2
 pub const O_CLOEXEC: i32 = 0x80000
 
 pub const ENOENT: i32 = 2
+pub const E2BIG: i32 = 7
 pub const EINTR: i32 = 4
 pub const EIO: i32 = 5
 pub const EBADF: i32 = 9

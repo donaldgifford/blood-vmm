@@ -33,6 +33,16 @@ pub fn Kvm.run_len(k: Kvm) -> u64 needs { Host } fails { std.os.Errno } {
     Host.run_len(key(), k.fd.raw())?
 }
 
+/// The CPUID leaves this host can give a guest. `nent` says how many of the
+/// entries are filled. Pass it, changed as needed, to `Vcpu.set_cpuid2`.
+pub fn Kvm.supported_cpuid(k: Kvm) -> kvm_bindings.x86_64.Cpuid needs { Host } fails { std.os.Errno } {
+    let cpuid = Host.supported_cpuid(key(), k.fd.raw())?
+    // A kernel that reported more leaves than there is room for would have
+    // the caller read past the entries.
+    if cpuid.nent.to_u64() > kvm_bindings.x86_64.CPUID_ENTRIES { fail std.os.Errno { code: vmm_sys.E2BIG } }
+    cpuid
+}
+
 /// Returns zero, or the error number when the host refuses.
 pub fn Kvm.close(move k: Kvm) -> i32 needs { vmm_sys.Os } {
     let Kvm { fd } = move k
@@ -50,6 +60,40 @@ pub fn Kvm.create_vm(k: Kvm) -> Vm needs { Host } fails { std.os.Errno } {
 /// Intel hosts need it before the first vCPU runs.
 pub fn Vm.set_tss_addr(vm: Vm, addr: u64) needs { Host } fails { std.os.Errno } {
     Host.set_tss_addr(key(), vm.fd.raw(), addr)?
+}
+
+/// Reserves one page of guest physical space for the identity map that
+/// Intel hosts use to run real mode. Call it before the first vCPU is made.
+pub fn Vm.set_identity_map_addr(vm: Vm, addr: u64) needs { Host } fails { std.os.Errno } {
+    Host.set_identity_map_addr(key(), vm.fd.raw(), addr)?
+}
+
+/// Creates the interrupt controllers in the kernel: two PICs, an I/O APIC,
+/// and a local APIC for each vCPU made afterwards. Call it before the first
+/// vCPU is made.
+pub fn Vm.create_irq_chip(vm: Vm) needs { Host } fails { std.os.Errno } {
+    Host.create_irq_chip(key(), vm.fd.raw())?
+}
+
+/// Creates the interval timer in the kernel. `flags` is zero or
+/// `KVM_PIT_SPEAKER_DUMMY`. It needs the interrupt controllers first.
+pub fn Vm.create_pit2(vm: Vm, flags: u32) needs { Host } fails { std.os.Errno } {
+    Host.create_pit2(key(), vm.fd.raw(), flags)?
+}
+
+/// Sets interrupt line `irq` of the in-kernel controllers high or low.
+pub fn Vm.set_irq_line(vm: Vm, irq: u32, high: bool) needs { Host } fails { std.os.Errno } {
+    let code = Host.set_irq_line(key(), vm.fd.raw(), irq, if high { 1 } else { 0 })
+    if code != 0 { fail std.os.Errno { code } }
+}
+
+/// Raises line `irq` and lowers it again, which an edge-triggered device
+/// does for each interrupt. The line is lowered even when raising failed.
+pub fn Vm.pulse_irq_line(vm: Vm, irq: u32) needs { Host } fails { std.os.Errno } {
+    let up = Host.set_irq_line(key(), vm.fd.raw(), irq, 1)
+    let down = Host.set_irq_line(key(), vm.fd.raw(), irq, 0)
+    if up != 0 { fail std.os.Errno { code: up } }
+    if down != 0 { fail std.os.Errno { code: down } }
 }
 
 /// Proof that one VM is gone. Only `Vm.close` makes one, and it cannot be

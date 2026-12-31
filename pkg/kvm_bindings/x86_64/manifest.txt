@@ -1,5 +1,5 @@
 # Inputs of the committed abi.blood. Written by tools/kvm-bindgen/run.sh.
-generator sha256 adf5e92f9301083288830489f15a57f18e7899a8b3fccead843a0703785fb05e
+generator sha256 ba637a06431b11c784259e0e0eee8c34166e7e713c5e9b4dbdb02df4d2d8d2b2
 target x86_64-unknown-linux-gnu
 compiler gcc (GCC) 16.2.0
 flags -std=gnu11 -O1 -Wall -Wextra -Werror

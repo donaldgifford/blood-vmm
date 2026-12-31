@@ -23,11 +23,31 @@ pub const KVM_SET_REGS: u64 = 0x4090AE82
 pub const KVM_GET_SREGS: u64 = 0x8138AE83
 pub const KVM_SET_SREGS: u64 = 0x4138AE84
 pub const KVM_SET_SIGNAL_MASK: u64 = 0x4004AE8B
+pub const KVM_GET_SUPPORTED_CPUID: u64 = 0xC008AE05
+pub const KVM_SET_CPUID2: u64 = 0x4008AE90
+pub const KVM_SET_MSRS: u64 = 0x4008AE89
+pub const KVM_SET_FPU: u64 = 0x41A0AE8D
+pub const KVM_GET_LAPIC: u64 = 0x8400AE8E
+pub const KVM_SET_LAPIC: u64 = 0x4400AE8F
+pub const KVM_CREATE_IRQCHIP: u64 = 0xAE60
+pub const KVM_CREATE_PIT2: u64 = 0x4040AE77
+pub const KVM_IRQ_LINE: u64 = 0x4008AE61
 
 // Capability IDs, for `KVM_CHECK_EXTENSION`.
 pub const KVM_CAP_USER_MEMORY: u64 = 3
 pub const KVM_CAP_NR_VCPUS: u64 = 9
 pub const KVM_CAP_IMMEDIATE_EXIT: u64 = 136
+pub const KVM_CAP_IRQCHIP: u64 = 0
+pub const KVM_CAP_PIT2: u64 = 33
+pub const KVM_CAP_EXT_CPUID: u64 = 7
+
+// Flags and sizes.
+pub const KVM_PIT_SPEAKER_DUMMY: u32 = 1
+pub const KVM_APIC_REG_SIZE: u64 = 1024
+/// How many entries a `Cpuid` holds.
+pub const CPUID_ENTRIES: u64 = 256
+/// How many entries an `Msrs` holds.
+pub const MSR_ENTRIES: u64 = 16
 
 // Exit reasons, in `Run.exit_reason`.
 pub const KVM_EXIT_UNKNOWN: u32 = 0
@@ -179,4 +199,80 @@ pub struct Run {
     pub kvm_valid_regs: u64
     pub kvm_dirty_regs: u64
     pub sync: [u8; 2048]
+}
+
+/// `struct kvm_cpuid_entry2`: one CPUID leaf.
+@repr(C) @derive(Copy)
+pub struct CpuidEntry {
+    pub function: u32
+    pub index: u32
+    pub flags: u32
+    pub eax: u32
+    pub ebx: u32
+    pub ecx: u32
+    pub edx: u32
+    pub padding: [u32; 3]
+}
+
+/// `struct kvm_cpuid2` with room for `CPUID_ENTRIES` leaves. `nent` says
+/// how many are in use.
+@repr(C) @derive(Copy)
+pub struct Cpuid {
+    pub nent: u32
+    pub padding: u32
+    pub entries: [CpuidEntry; 256]
+}
+
+/// `struct kvm_msr_entry`: one model-specific register.
+@repr(C) @derive(Copy)
+pub struct MsrEntry {
+    pub index: u32
+    pub reserved: u32
+    pub data: u64
+}
+
+/// `struct kvm_msrs` with room for `MSR_ENTRIES` registers. `nmsrs` says
+/// how many are in use.
+@repr(C) @derive(Copy)
+pub struct Msrs {
+    pub nmsrs: u32
+    pub pad: u32
+    pub entries: [MsrEntry; 16]
+}
+
+/// `struct kvm_fpu`. The register stacks are bytes: eight x87 registers
+/// of 16 bytes and sixteen SSE registers of 16 bytes.
+@repr(C) @derive(Copy)
+pub struct Fpu {
+    pub fpr: [u8; 128]
+    pub fcw: u16
+    pub fsw: u16
+    pub ftwx: u8
+    pub pad1: u8
+    pub last_opcode: u16
+    pub last_ip: u64
+    pub last_dp: u64
+    pub xmm: [u8; 256]
+    pub mxcsr: u32
+    pub pad2: u32
+}
+
+/// `struct kvm_lapic_state`: the local APIC's register page, as bytes.
+@repr(C) @derive(Copy)
+pub struct LapicState {
+    pub regs: [u8; 1024]
+}
+
+/// `struct kvm_pit_config`.
+@repr(C) @derive(Copy)
+pub struct PitConfig {
+    pub flags: u32
+    pub pad: [u32; 15]
+}
+
+/// `struct kvm_irq_level`. `irq` is the member C shares with `status`.
+@repr(C) @derive(Copy)
+pub struct IrqLevel {
+    pub irq: u32
+    pub level: u32
 }

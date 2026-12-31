@@ -33,7 +33,7 @@ static struct type types[64] = {
 };
 static size_t type_count = 8;
 
-static char out[1 << 16];
+static char out[1 << 17];
 static size_t out_len;
 
 __attribute__((format(printf, 1, 2))) static void emit(const char *fmt, ...) {
@@ -132,6 +132,16 @@ static void end(size_t c_size, size_t c_align) {
 #define OPAQUE(name, count, c, m) field(name, "u8", count, offsetof(c, m), sizeof(MEMBER(c, m)), -1)
 #define END(c) end(sizeof(c), _Alignof(c))
 
+// The last field of a structure that C ends with a flexible array member
+// `m`: Blood has no such thing, so the field is an array of `count`
+// elements, which is as many as one request may carry here.
+#define FLEX(name, type, count, c, m) field(name, type, count, offsetof(c, m), (count) * sizeof(MEMBER(c, m)[0]), -1)
+#define END_FLEX(count, c, m) end(offsetof(c, m) + (count) * sizeof(MEMBER(c, m)[0]), _Alignof(c))
+
+// How many entries the two variable-length requests carry.
+#define CPUID_ENTRIES 256
+#define MSR_ENTRIES 16
+
 // ─── Constants ──────────────────────────────────────────────────────
 
 static void section(const char *comment) { emit("\n%s\n", comment); }
@@ -165,11 +175,31 @@ int main(void) {
   REQUEST(KVM_GET_SREGS);
   REQUEST(KVM_SET_SREGS);
   REQUEST(KVM_SET_SIGNAL_MASK);
+  REQUEST(KVM_GET_SUPPORTED_CPUID);
+  REQUEST(KVM_SET_CPUID2);
+  REQUEST(KVM_SET_MSRS);
+  REQUEST(KVM_SET_FPU);
+  REQUEST(KVM_GET_LAPIC);
+  REQUEST(KVM_SET_LAPIC);
+  REQUEST(KVM_CREATE_IRQCHIP);
+  REQUEST(KVM_CREATE_PIT2);
+  REQUEST(KVM_IRQ_LINE);
 
   section("// Capability IDs, for `KVM_CHECK_EXTENSION`.");
   CONST(KVM_CAP_USER_MEMORY, "u64");
   CONST(KVM_CAP_NR_VCPUS, "u64");
   CONST(KVM_CAP_IMMEDIATE_EXIT, "u64");
+  CONST(KVM_CAP_IRQCHIP, "u64");
+  CONST(KVM_CAP_PIT2, "u64");
+  CONST(KVM_CAP_EXT_CPUID, "u64");
+
+  section("// Flags and sizes.");
+  CONST(KVM_PIT_SPEAKER_DUMMY, "u32");
+  CONST(KVM_APIC_REG_SIZE, "u64");
+  emit("/// How many entries a `Cpuid` holds.\n");
+  emit("pub const CPUID_ENTRIES: u64 = %d\n", CPUID_ENTRIES);
+  emit("/// How many entries an `Msrs` holds.\n");
+  emit("pub const MSR_ENTRIES: u64 = %d\n", MSR_ENTRIES);
 
   section("// Exit reasons, in `Run.exit_reason`.");
   CONST(KVM_EXIT_UNKNOWN, "u32");
@@ -322,6 +352,63 @@ int main(void) {
   F("kvm_dirty_regs", "u64", struct kvm_run, kvm_dirty_regs);
   OPAQUE("sync", 2048, struct kvm_run, s);
   END(struct kvm_run);
+
+  begin("/// `struct kvm_cpuid_entry2`: one CPUID leaf.", "CpuidEntry", 0);
+  F("function", "u32", struct kvm_cpuid_entry2, function);
+  F("index", "u32", struct kvm_cpuid_entry2, index);
+  F("flags", "u32", struct kvm_cpuid_entry2, flags);
+  F("eax", "u32", struct kvm_cpuid_entry2, eax);
+  F("ebx", "u32", struct kvm_cpuid_entry2, ebx);
+  F("ecx", "u32", struct kvm_cpuid_entry2, ecx);
+  F("edx", "u32", struct kvm_cpuid_entry2, edx);
+  A("padding", "u32", 3, struct kvm_cpuid_entry2, padding);
+  END(struct kvm_cpuid_entry2);
+
+  begin("/// `struct kvm_cpuid2` with room for `CPUID_ENTRIES` leaves. `nent` says\n/// how many are in use.", "Cpuid", 0);
+  F("nent", "u32", struct kvm_cpuid2, nent);
+  F("padding", "u32", struct kvm_cpuid2, padding);
+  FLEX("entries", "CpuidEntry", CPUID_ENTRIES, struct kvm_cpuid2, entries);
+  END_FLEX(CPUID_ENTRIES, struct kvm_cpuid2, entries);
+
+  begin("/// `struct kvm_msr_entry`: one model-specific register.", "MsrEntry", 0);
+  F("index", "u32", struct kvm_msr_entry, index);
+  F("reserved", "u32", struct kvm_msr_entry, reserved);
+  F("data", "u64", struct kvm_msr_entry, data);
+  END(struct kvm_msr_entry);
+
+  begin("/// `struct kvm_msrs` with room for `MSR_ENTRIES` registers. `nmsrs` says\n/// how many are in use.", "Msrs", 0);
+  F("nmsrs", "u32", struct kvm_msrs, nmsrs);
+  F("pad", "u32", struct kvm_msrs, pad);
+  FLEX("entries", "MsrEntry", MSR_ENTRIES, struct kvm_msrs, entries);
+  END_FLEX(MSR_ENTRIES, struct kvm_msrs, entries);
+
+  begin("/// `struct kvm_fpu`. The register stacks are bytes: eight x87 registers\n/// of 16 bytes and sixteen SSE registers of 16 bytes.", "Fpu", 0);
+  OPAQUE("fpr", 128, struct kvm_fpu, fpr);
+  F("fcw", "u16", struct kvm_fpu, fcw);
+  F("fsw", "u16", struct kvm_fpu, fsw);
+  F("ftwx", "u8", struct kvm_fpu, ftwx);
+  F("pad1", "u8", struct kvm_fpu, pad1);
+  F("last_opcode", "u16", struct kvm_fpu, last_opcode);
+  F("last_ip", "u64", struct kvm_fpu, last_ip);
+  F("last_dp", "u64", struct kvm_fpu, last_dp);
+  OPAQUE("xmm", 256, struct kvm_fpu, xmm);
+  F("mxcsr", "u32", struct kvm_fpu, mxcsr);
+  F("pad2", "u32", struct kvm_fpu, pad2);
+  END(struct kvm_fpu);
+
+  begin("/// `struct kvm_lapic_state`: the local APIC's register page, as bytes.", "LapicState", 0);
+  OPAQUE("regs", 1024, struct kvm_lapic_state, regs);
+  END(struct kvm_lapic_state);
+
+  begin("/// `struct kvm_pit_config`.", "PitConfig", 0);
+  F("flags", "u32", struct kvm_pit_config, flags);
+  A("pad", "u32", 15, struct kvm_pit_config, pad);
+  END(struct kvm_pit_config);
+
+  begin("/// `struct kvm_irq_level`. `irq` is the member C shares with `status`.", "IrqLevel", 0);
+  F("irq", "u32", struct kvm_irq_level, irq);
+  F("level", "u32", struct kvm_irq_level, level);
+  END(struct kvm_irq_level);
 
   fwrite(out, 1, out_len, stdout);
   return 0;
