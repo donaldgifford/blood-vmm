@@ -186,14 +186,16 @@ Start with a fixed x86 boot protocol and one known kernel build. Agree on RAM ra
 <!--docz:tasks:start-->
 #### Tasks
 
-- [ ] Pin the kernel image, initramfs, command line and checksums.
-- [ ] Freeze the memory map.
+- [x] Pin the kernel image, initramfs, command line and checksums. Decided on 2026-12-31: boot the uncompressed kernel that Firecracker publishes for its CI first, pinned by checksum, because it is known to work with a serial port and an i8042 reset. Then boot this host's NixOS kernel. No kernel is built from source. Pinned in `tools/guest-kernel/kernel.lock`, and booted from a C reference in [P14](../evidence/p14.md).
+- [x] Generate `kvm_bindings` before it grows. [PKG-08](../evidence/pkg-08.md).
+- [x] Freeze the memory map. It is the table in `spikes/p14/README.md`, and P14 boots with it.
 - [ ] Build `linux_loader` with its own example.
+- [ ] Add to `kvm_bindings` and `kvm` the nine requests P14 needed that they lack: the interrupt controller and timer, CPUID, MSRs, the local APIC, the FPU and an interrupt line.
 - [ ] Extend the x86_64 setup module in `machine` for CPU mode, CPUID, interrupts and timers.
 - [ ] Deliver a device's interrupt to the guest. `vm_superio`'s serial port raises its line through `Trigger` and nothing injects it yet: [PKG-07](../evidence/pkg-07.md).
 - [ ] End the session when the guest asks for a reset. The `I8042` in `vm_superio` raises a reset line that nothing acts on yet.
 - [ ] Feed the serial port from another thread while the guest runs. PKG-07 fed it before the run only.
-- [ ] Write a tiny init that prints a unique marker and powers off.
+- [x] Write a tiny init that prints a unique marker and powers off. `spikes/p14/init.c` prints it and asks for a restart, which the keyboard controller turns into a reset.
 
 <!--docz:tasks:end-->
 

@@ -25,6 +25,8 @@ this project adheres to [Semantic Versioning](https://semver.org/).
 - *(pkg)* Add vm_allocator with a board layout example
 - *(spikes)* Add P13 to compare allocator structures
 - *(pkg)* Add vm_superio with a serial port and a reset controller
+- *(tools)* Generate kvm_bindings from the kernel headers
+- *(spikes)* Add P14 to boot the pinned Linux kernel from C
 
 ### Bug Fixes
 
@@ -60,7 +62,8 @@ this project adheres to [Semantic Versioning](https://semver.org/).
 - Record the audit against rust-vmm and its fixes
 - Record vm_superio as Pure
 - Track what vm_superio leaves for later phases
-- Compare BloodVM and Bloodboxer with blood-vmm
+- Record the bindings generator and the Phase 3 kernel choice
+- Record P14 and the three Phase 3 tasks it completes
 
 ### Performance
 

@@ -64,6 +64,16 @@ fmt-prettier +files:
 
 # ─── Blood ──────────────────────────────────────────────────────────
 
+# Regenerate pkg/kvm_bindings from the kernel headers (allowlist: tools/kvm-bindgen/gen.c)
+[group('blood')]
+kvm-bindings:
+    @tools/kvm-bindgen/run.sh
+
+# Check that the committed bindings are what the generator prints
+[group('blood')]
+kvm-bindings-check:
+    @tools/kvm-bindgen/run.sh --check
+
 # Every directory that roots a Blood package or workspace. `.` is the
 # workspace for pkg/ and tests/conformance.
 blood_roots := ". spikes/p00/ws spikes/p01 spikes/p02 spikes/p03 spikes/p04/ws spikes/p04b/ws spikes/p05 spikes/p06/ws spikes/p08 spikes/p11/ws"
