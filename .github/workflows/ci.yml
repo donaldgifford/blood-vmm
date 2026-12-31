@@ -36,6 +36,11 @@ jobs:
       - name: Lint markdown, YAML, workflows and docz documents
         run: just lint
 
+      # The runner has a C compiler and the kernel headers, which is all the
+      # generator needs. It has no Blood toolchain.
+      - name: Check that the KVM bindings are what the generator prints
+        run: just kvm-bindings-check
+
   security:
     name: Security Scan
     runs-on: ubuntu-latest
