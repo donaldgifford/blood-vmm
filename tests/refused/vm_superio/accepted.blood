@@ -1,0 +1,15 @@
+namespace consumer
+
+// Correct use: a port is driven through its registers and fed from
+// outside, and its state is saved and restored.
+pub fn accepted() -> u64 needs { vm_superio.Line, vm_superio.Trigger } fails { vm_superio.Failed } {
+    let s = vm_superio.Serial.new(0)
+    s.write(vm_superio.IER, vm_superio.IER_RDA)?
+    let taken = s.enqueue_raw_bytes([0x68, 0x69])?
+    let first = s.read(vm_superio.DATA)
+    s.write(vm_superio.DATA, first)?
+    let back = vm_superio.Serial.from_state(1, s.state())?
+    let keys = vm_superio.I8042.new(2)
+    keys.write(vm_superio.I8042_COMMAND, vm_superio.I8042_RESET_CPU)?
+    taken + keys.read(0).to_u64() + back.fifo_capacity() + back.read(vm_superio.LSR).to_u64()
+}

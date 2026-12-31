@@ -24,6 +24,7 @@ this project adheres to [Semantic Versioning](https://semver.org/).
 - *(machine)* Pause and resume a vCPU through a control value
 - *(pkg)* Add vm_allocator with a board layout example
 - *(spikes)* Add P13 to compare allocator structures
+- *(pkg)* Add vm_superio with a serial port and a reset controller
 
 ### Bug Fixes
 
@@ -57,6 +58,8 @@ this project adheres to [Semantic Versioning](https://semver.org/).
 - Record vm_allocator as Pure
 - Record P13 and its result for vm_allocator
 - Record the audit against rust-vmm and its fixes
+- Record vm_superio as Pure
+- Track what vm_superio leaves for later phases
 
 ### Performance
 

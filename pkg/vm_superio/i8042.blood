@@ -1,0 +1,35 @@
+namespace vm_superio
+
+// An i8042 keyboard controller, as rust-vmm's vm-superio models it: only
+// the command that resets the CPU. A guest writes it to reboot.
+
+/// The command register's offset from the controller's base, port 0x64
+/// when the base is 0x60.
+pub const I8042_COMMAND: u8 = 4
+
+/// The command that pulses the CPU's reset line.
+pub const I8042_RESET_CPU: u8 = 0xFE
+
+/// How many ports a controller spans, and so the length of its bus range.
+pub const I8042_PORTS: u64 = 5
+
+/// The controller. It holds nothing but the number of its reset line.
+@derive(Copy, Eq, Show)
+pub struct I8042 { priv line: u32 }
+
+/// A controller that raises `line` through `Trigger` when the guest asks
+/// for a reset.
+pub fn I8042.new(line: u32) -> I8042 { I8042 { line } }
+
+pub fn I8042.line(d: I8042) -> u32 { d.line }
+
+/// Every register reads as zero. The status register is not modelled.
+pub fn I8042.read(d: I8042, offset: u8) -> u8 { 0 }
+
+/// Raises the reset line for the reset command written to the command
+/// register. Any other write is ignored.
+pub fn I8042.write(d: I8042, offset: u8, value: u8) needs { Trigger } fails { Failed } {
+    if offset == I8042_COMMAND && value == I8042_RESET_CPU {
+        if !Trigger.trigger(d.line) { fail Failed { why: .Trigger } }
+    }
+}

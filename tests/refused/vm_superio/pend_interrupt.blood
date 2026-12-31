@@ -1,0 +1,6 @@
+namespace consumer
+
+// A pending interrupt set by hand would never be raised on the line.
+pub fn pend_interrupt(mut s: vm_superio.Serial) {
+    s.interrupt_identification = vm_superio.IIR_RDA
+}

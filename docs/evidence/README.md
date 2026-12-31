@@ -23,6 +23,7 @@ One record per Phase 0 experiment. The fields are defined in [IMPL-0001](../impl
 | PKG-04 | PASS | [pkg-04.md](pkg-04.md) |
 | PKG-05 | PASS | [pkg-05.md](pkg-05.md) |
 | PKG-06 | PASS | [pkg-06.md](pkg-06.md) |
+| PKG-07 | PASS | [pkg-07.md](pkg-07.md) |
 
 ## Reruns
 

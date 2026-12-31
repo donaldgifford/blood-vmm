@@ -159,7 +159,7 @@ Starts after the managed worker gate. The serial model and address allocator are
 
 - [x] Decide how a vCPU lasts across pause and resume. [P12](../evidence/p12.md) tried the shapes, and [ADR-0003](../adr/0003-serve-each-vcpu-from-one-call-that-a-control-value-steers.md) chose one.
 - [x] Add the worker lifecycle to `machine`, as ADR-0003 decides. [PKG-04](../evidence/pkg-04.md) is the record. It covers one vCPU.
-- [ ] Build `vm_superio` with its own example.
+- [x] Build `vm_superio` with its own example. [PKG-07](../evidence/pkg-07.md), `examples/serial_guest`.
 - [x] Build `vm_allocator` with its own example. [PKG-05](../evidence/pkg-05.md), `examples/board_plan`. [P13](../evidence/p13.md) compared three structures for it.
 
 <!--docz:tasks:end-->
@@ -168,7 +168,7 @@ Starts after the managed worker gate. The serial model and address allocator are
 #### Success Criteria
 
 - A busy guest is stopped and joined. Met, and it can be paused and resumed: [PKG-04](../evidence/pkg-04.md).
-- Serial output is routed.
+- Serial output is routed. Met: a guest on real KVM echoes text through the port in [PKG-07](../evidence/pkg-07.md).
 - Overlapping resources are rejected. Met: [PKG-05](../evidence/pkg-05.md).
 
 <!--docz:criteria:end-->
@@ -190,6 +190,9 @@ Start with a fixed x86 boot protocol and one known kernel build. Agree on RAM ra
 - [ ] Freeze the memory map.
 - [ ] Build `linux_loader` with its own example.
 - [ ] Extend the x86_64 setup module in `machine` for CPU mode, CPUID, interrupts and timers.
+- [ ] Deliver a device's interrupt to the guest. `vm_superio`'s serial port raises its line through `Trigger` and nothing injects it yet: [PKG-07](../evidence/pkg-07.md).
+- [ ] End the session when the guest asks for a reset. The `I8042` in `vm_superio` raises a reset line that nothing acts on yet.
+- [ ] Feed the serial port from another thread while the guest runs. PKG-07 fed it before the run only.
 - [ ] Write a tiny init that prints a unique marker and powers off.
 
 <!--docz:tasks:end-->
@@ -263,7 +266,7 @@ Compose the machine, loader and selected devices behind one public API.
 <!--docz:tasks:start-->
 #### Tasks
 
-- [ ] Evaluate SMP, ARM64, snapshots, vhost and process confinement, each on its own.
+- [ ] Evaluate SMP, ARM64, snapshots, vhost and process confinement, each on its own. ARM64 includes the PL031 clock, the one vm-superio device that `vm_superio` leaves out.
 
 <!--docz:tasks:end-->
 

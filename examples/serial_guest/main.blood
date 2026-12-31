@@ -1,0 +1,188 @@
+namespace serial_guest
+
+// A guest that drives a 16550A serial port the way a small driver does.
+// It enables both interrupts, then reads the line status and echoes each
+// received byte until none is left. Then it asks the keyboard controller
+// for a reset and halts. The port is a `vm_superio.Serial` at COM1 and the
+// controller a `vm_superio.I8042` at port 0x60, both on the machine's
+// port bus.
+
+priv const COM1: u64 = 0x3F8
+priv const KEYS: u64 = 0x60
+
+// Device numbers on the bus, and the line each device raises.
+priv const UART: u32 = 0
+priv const CONTROLLER: u32 = 1
+priv const ENTRY: u64 = 0x1000
+priv const RAM_LEN: u64 = 0x4000
+priv const STOP_SIGNAL: i32 = 10
+
+/// What the host sends the guest before it starts.
+priv const GREETING: str = "hello from a blood serial port\n"
+
+///         mov dx, 0x3F9; mov al, 3; out dx, al     enable both interrupts
+/// again:  mov dx, 0x3FD; in al, dx; test al, 1     data ready?
+///         jz done
+///         mov dx, 0x3F8; in al, dx; out dx, al     echo one byte
+///         jmp again
+/// done:   mov al, 0xFE; out 0x64, al               ask for a reset
+///         hlt
+priv fn echo() -> Vec<u8> {
+    [0xBA, 0xF9, 0x03, 0xB0, 0x03, 0xEE, 0xBA, 0xFD, 0x03, 0xEC, 0xA8, 0x01, 0x74, 0x07, 0xBA, 0xF8, 0x03, 0xEC, 0xEE, 0xEB, 0xF1, 0xB0, 0xFE, 0xE6, 0x64, 0xF4]
+}
+
+/// What came out of the port, and what it reported.
+priv struct Wire { bytes: Vec<u8>, triggers: u64, resets: u64, read: u64, sent: u64, lost: u64, empty: u64 }
+
+priv service Seen {
+    fn wire() -> str;
+}
+
+priv fn wire_new() -> std.sync.Shared<std.sync.Mutex<Wire>> {
+    std.sync.Shared.new_mutex<Wire>(Wire { bytes: [], triggers: 0, resets: 0, read: 0, sent: 0, lost: 0, empty: 0 })
+}
+
+priv fn wire_end(move w: std.sync.Shared<std.sync.Mutex<Wire>>) { std.sync.Shared.release_mutex<Wire>(move w) }
+
+priv fn count(mut w: Wire, what: vm_superio.Event) {
+    match what {
+        .BufferRead => { w.read = w.read + 1 }
+        .OutByte => { w.sent = w.sent + 1 }
+        .TxLostByte => { w.lost = w.lost + 1 }
+        .InBufferEmpty => { w.empty = w.empty + 1 }
+    }
+}
+
+priv fn put(mut w: Wire, byte: u8) { w.bytes.push(byte) }
+
+priv fn bump(mut w: Wire, line: u32) {
+    if line == CONTROLLER { w.resets = w.resets + 1 } else { w.triggers = w.triggers + 1 }
+}
+
+priv fn show(w: Wire) -> str {
+    "out=${std.text.from_utf8_lossy(w.bytes)}interrupts=${w.triggers}\nresets=${w.resets}\nreads=${w.read}\nsent=${w.sent}\nlost=${w.lost}\nemptied=${w.empty}\n"
+}
+
+/// The outside of the port: its interrupt line, and where its bytes go.
+/// It keeps the bytes sent and counts the rest.
+priv layer Line.Recording: vm_superio.Line, vm_superio.Trigger, Seen {
+    let state: std.sync.Shared<std.sync.Mutex<Wire>> = wire_new()
+    defer wire_end(move state)
+    fn trigger(line: u32) -> bool {
+        std.sync.Shared.with_mutex<Wire, ()>(state, { mut w: Wire => bump(mut w, line) })
+        true
+    }
+    fn out(port: u32, byte: u8) -> bool {
+        std.sync.Shared.with_mutex<Wire, ()>(state, { mut w: Wire => put(mut w, byte) })
+        true
+    }
+    fn event(port: u32, what: vm_superio.Event) {
+        std.sync.Shared.with_mutex<Wire, ()>(state, { mut w: Wire => count(mut w, what) })
+    }
+    fn wire() -> str { std.sync.Shared.with_mutex<Wire, str>(state, { mut w: Wire => show(w) }) }
+}
+
+/// Bytes for the guest, from the host side.
+priv service Feed {
+    fn give(bytes: [u8]) -> u64;
+}
+
+priv fn port_new() -> std.sync.Shared<std.sync.Mutex<vm_superio.Serial>> {
+    std.sync.Shared.new_mutex<vm_superio.Serial>(vm_superio.Serial.new(UART))
+}
+
+priv fn port_end(move p: std.sync.Shared<std.sync.Mutex<vm_superio.Serial>>) { std.sync.Shared.release_mutex<vm_superio.Serial>(move p) }
+
+priv fn reg_read(mut s: vm_superio.Serial, offset: u64) -> u8 needs { vm_superio.Line } { s.read(offset.to_u8()) }
+
+/// A failed write has already been counted by the line, and a guest has
+/// no way to be told, so the failure ends here.
+priv fn reg_write(mut s: vm_superio.Serial, offset: u64, value: u8) needs { vm_superio.Line, vm_superio.Trigger } {
+    let _ = try { s.write(offset.to_u8(), value)?; true } catch { vm_superio.Failed { .. } => false }
+}
+
+priv fn feed(mut s: vm_superio.Serial, bytes: [u8]) -> u64 needs { vm_superio.Trigger } {
+    try { s.enqueue_raw_bytes(bytes)? } catch { vm_superio.Failed { .. } => 0 }
+}
+
+/// The machine's devices. The serial port is behind a mutex, because a
+/// layer's operations cannot change plain layer state.
+priv layer Devices.Uart: vm_device.Devices, Feed needs { vm_superio.Line, vm_superio.Trigger } {
+    let port: std.sync.Shared<std.sync.Mutex<vm_superio.Serial>> = port_new()
+    defer port_end(move port)
+    fn read(device: u32, offset: u64, mut data: [u8]) {
+        if device == CONTROLLER { data[0] = vm_superio.I8042.new(CONTROLLER).read(offset.to_u8()); return }
+        data[0] = std.sync.Shared.with_mutex<vm_superio.Serial, u8>(port, { mut s: vm_superio.Serial => reg_read(mut s, offset) })
+    }
+    fn write(device: u32, offset: u64, data: [u8]) {
+        let value = data[0]
+        if device == CONTROLLER {
+            // The controller holds no state, so one is made for the call.
+            let _ = try { vm_superio.I8042.new(CONTROLLER).write(offset.to_u8(), value)?; true } catch { vm_superio.Failed { .. } => false }
+            return
+        }
+        std.sync.Shared.with_mutex<vm_superio.Serial, ()>(port, { mut s: vm_superio.Serial => reg_write(mut s, offset, value) })
+    }
+    fn give(bytes: [u8]) -> u64 {
+        std.sync.Shared.with_mutex<vm_superio.Serial, u64>(port, { mut s: vm_superio.Serial => feed(mut s, bytes) })
+    }
+}
+
+priv fn buses() -> machine.Buses fails { vm_device.BadRange } {
+    let b = machine.Buses.new()
+    b.ports.register(COM1, vm_superio.REGISTERS, UART)?
+    b.ports.register(KEYS, vm_superio.I8042_PORTS, CONTROLLER)?
+    b
+}
+
+priv fn outcome(o: machine.Outcome) -> str {
+    match o {
+        .Halted => "halted"
+        .Shutdown => "shutdown"
+        .Stopped => "stopped"
+        _ => "failed"
+    }
+}
+
+priv fn run(stop: machine.Control) -> str needs { machine.Machine, Feed, Seen } {
+    let loaded = try { machine.Machine.load(ENTRY, echo())?; true } catch { vm_memory.OutOfRange { .. } => false }
+    if !loaded { return "error=load\n" }
+    let taken = Feed.give(std.bytes.of_str(GREETING))
+    try {
+        let o = machine.Machine.run(0, .RealMode { entry: ENTRY }, buses()?, stop)?
+        "given=$taken\n${Seen.wire()}exit=${outcome(o)}\n"
+    } catch {
+        std.os.Errno { code } => "error=run errno=$code\n"
+        kvm.BadExit { .. } => "error=exit\n"
+        vm_device.BadRange { .. } => "error=bus\n"
+    }
+}
+
+priv fn session(stop: machine.Control, t: machine.Teardown) -> str needs { kvm.Host, vmm_sys.Os } {
+    let text = try {
+        provide { Line.Recording } {
+            provide { Devices.Uart } {
+                provide { machine.Machine.Up([machine.Ram { gpa: 0, len: RAM_LEN }], t) } { run(stop) }
+            }
+        }
+    } catch {
+        std.os.Errno { code } => "error=machine errno=$code\n"
+        kvm.WrongApi { .. } => "error=api\n"
+        vm_memory.BadRegion { .. } => "error=ram\n"
+    }
+    if t.failed() == 0 { "${text}teardown=ok\n" } else { "${text}teardown=failed:${t.failed()}\n" }
+}
+
+priv fn transcript() -> str needs { kvm.Host, vmm_sys.Os } {
+    let sig = try { kvm.StopSignal.block(STOP_SIGNAL)? } catch { std.os.Errno { code } => return "error=block errno=$code\n" }
+    let control = machine.Control.new(sig)
+    let text = session(control, machine.Teardown.new())
+    control.release()
+    text
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio } {
+    let text = provide { vmm_sys.Os.Live, kvm.Host.Live } { transcript() }
+    let _ = try { std.sys.Stdio.write_out(text)?; true } catch { std.sys.IoError { .. } => false }
+    if text.ends_with("exit=halted\nteardown=ok\n") { 0 } else { 1 }
+}

@@ -32,3 +32,9 @@ hello_guest vm_memory
 hello_guest vmm_sys
 board_plan vm_allocator
 board_plan vm_device
+serial_guest machine
+serial_guest kvm
+serial_guest vm_memory
+serial_guest vmm_sys
+serial_guest vm_device
+serial_guest vm_superio

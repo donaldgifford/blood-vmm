@@ -1,0 +1,7 @@
+# case diagnostic [text the diagnostic must contain]. See ../kvm/cases.txt.
+accepted ok
+forge_reset_line privacy_violation
+forge_serial privacy_violation
+overfill_queue sealed_field_read `input` is private
+pend_interrupt sealed_field_write interrupt_identification is sealed to its own package
+raise_by_hand unbound_name vm_superio.raise

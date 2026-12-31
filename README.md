@@ -17,10 +17,12 @@ pause, resume and stop one from another thread.
 
 There is no runnable VMM yet. The feasibility experiments for a single-vCPU
 guest pass, and the packages built so far are in [`pkg/`](pkg/README.md):
-`vmm_sys`, `kvm_bindings`, `kvm`, `vm_memory`, `vm_device`, `vm_allocator` and
-`machine`. A guest that uses them is in
-[`examples/hello_guest`](examples/hello_guest/main.blood), and a board layout
-in [`examples/board_plan`](examples/board_plan/main.blood). Run the
+`vmm_sys`, `kvm_bindings`, `kvm`, `vm_memory`, `vm_device`, `vm_allocator`,
+`vm_superio` and `machine`. A guest that uses them is in
+[`examples/hello_guest`](examples/hello_guest/main.blood), a board layout
+in [`examples/board_plan`](examples/board_plan/main.blood), and a guest that
+talks through a serial port in
+[`examples/serial_guest`](examples/serial_guest/main.blood). Run the
 package gate and the experiments with `just test`.
 Start with the [setup investigation](docs/investigation/0001-prepare-blood-vmm-for-phase-0.md)
 and the [architecture and implementation plans](docs/index.md).
