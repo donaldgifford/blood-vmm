@@ -1,0 +1,137 @@
+namespace engines
+
+/// The base an engine gave, or the reason it refused as `MAX - reason`.
+priv fn code(w: vm_allocator.Why) -> u64 {
+    match w { .Empty => MAX, .Wraps => MAX - 1, .Align => MAX - 2, .Outside => MAX - 3, .Overlaps => MAX - 4, .NoRoom => MAX - 5, .NotHeld => MAX - 6 }
+}
+
+priv fn tree_take(mut a: vm_allocator.Addresses, len: u64, align: u64, p: vm_allocator.Policy) -> u64 {
+    try { a.allocate(len, align, p)?.base } catch { vm_allocator.Refused { why } => code(why) }
+}
+
+priv fn vector_take(mut a: Vector, len: u64, align: u64, p: vm_allocator.Policy) -> u64 {
+    try { a.allocate(len, align, p)? } catch { vm_allocator.Refused { why } => code(why) }
+}
+
+priv fn avl_take(mut a: Avl, len: u64, align: u64, p: vm_allocator.Policy) -> u64 {
+    try { a.allocate(len, align, p)? } catch { vm_allocator.Refused { why } => code(why) }
+}
+
+priv fn tree_give(mut a: vm_allocator.Addresses, base: u64, len: u64) -> u64 {
+    try { a.free(vm_allocator.Range { base, len })?; 0 } catch { vm_allocator.Refused { why } => code(why) }
+}
+
+priv fn vector_give(mut a: Vector, base: u64, len: u64) -> u64 {
+    try { a.free(base, len)?; 0 } catch { vm_allocator.Refused { why } => code(why) }
+}
+
+priv fn avl_give(mut a: Avl, base: u64, len: u64) -> u64 {
+    try { a.free(base, len)?; 0 } catch { vm_allocator.Refused { why } => code(why) }
+}
+
+/// True when the tree is ordered, balanced, covers the pool exactly once,
+/// has no two free nodes side by side and has the heights it caches.
+priv fn avl_sound(a: Avl) -> bool {
+    let seen: Vec<Node> = []
+    if !walk(a, a.root, mut seen) { return false }
+    if seen.len() == 0 || seen[0].base != a.base || seen[seen.len() - 1].last != a.last { return false }
+    for i in 1..seen.len() {
+        if seen[i - 1].last == MAX || seen[i - 1].last + 1 != seen[i].base { return false }
+        if seen[i - 1].free && seen[i].free { return false }
+    }
+    true
+}
+
+priv fn walk(a: Avl, i: u64, mut seen: Vec<Node>) -> bool {
+    if i == NIL { return true }
+    let n = a.nodes[i]
+    let l = tall(a, n.left)
+    let r = tall(a, n.right)
+    if n.height != 1 + (if l > r { l } else { r }) || l > r + 1 || r > l + 1 || n.last < n.base { return false }
+    if !walk(a, n.left, mut seen) { return false }
+    seen.push(n)
+    walk(a, n.right, mut seen)
+}
+
+test "the three engines agree on a small pool, step by step" {
+    let t = vm_allocator.Addresses.new(0x1000, 0x1000)?
+    let v = Vector.new(0x1000, 0x1000)
+    let a = Avl.new(0x1000, 0x1000)
+    let asks: Vec<(u64, u64, vm_allocator.Policy)> = [
+        (0x100, 0x100, .Exact { base: 0x1800 }), (0x100, 0x100, .Exact { base: 0x1880 }), (0x100, 1, .Exact { base: 0x1880 }),
+        (0x101, 1, .Exact { base: 0x1700 }), (0x100, 1, .Exact { base: 0x1700 }), (1, 1, .Exact { base: 0xFFF }),
+        (2, 1, .Exact { base: 0x1FFF }), (1, 1, .Exact { base: 0x1FFF }), (1, 1, .Exact { base: 0x1000 }),
+        (0, 1, .First), (1, 3, .Last), (0x200, 0x200, .First), (0x200, 0x200, .Last), (0x700, 1, .First),
+        (1, 1, .First), (1, 1, .Last), (0x1000, 1, .First), (2, 1, .Exact { base: MAX }),
+    ]
+    for (len, align, policy) in asks {
+        let want = tree_take(mut t, len, align, policy)
+        assert vector_take(mut v, len, align, policy) == want
+        assert avl_take(mut a, len, align, policy) == want
+        assert avl_sound(a)
+    }
+    assert t.count() == vector_count(v) && t.count() == avl_count(a)
+    // Part of a range, a range that is not held, and a held one.
+    for (base, len) in [(0x1800u64, 0x80u64), (0x1400, 0x100), (0x1800, 0x100), (0x1800, 0x100), (0x1000, 1), (0x1000, 0)] {
+        let want = tree_give(mut t, base, len)
+        assert vector_give(mut v, base, len) == want
+        assert avl_give(mut a, base, len) == want
+        assert avl_sound(a)
+    }
+    assert t.count() == vector_count(v) && t.count() == avl_count(a)
+}
+
+test "the three engines agree over twenty thousand mixed requests and frees" {
+    let t = vm_allocator.Addresses.new(0x4000, 0x400000)?
+    let v = Vector.new(0x4000, 0x400000)
+    let a = Avl.new(0x4000, 0x400000)
+    let got: Vec<(u64, u64)> = []
+    let seed: u64 = 2024
+    let most: u64 = 0
+    for n in 0..20000u64 {
+        seed = (seed * 1103515245 + 12345) % 0x80000000
+        let len = 1 + seed % 0x1800
+        let align = [1u64, 0x10, 0x100, 0x1000][(seed / 7) % 4]
+        let policy: vm_allocator.Policy = if n % 3 == 0 { .First } else if n % 3 == 1 { .Last } else { .Exact { base: 0x4000 + (seed % 0x4000) * 0x100 } }
+        let want = tree_take(mut t, len, align, policy)
+        assert vector_take(mut v, len, align, policy) == want
+        assert avl_take(mut a, len, align, policy) == want
+        if want < MAX - 6 { got.push((want, len)) }
+        // Free more often than not once the pool is busy, so that it churns.
+        if got.len() > 0 && (n % 2 == 1 || got.len() > 600) {
+            let (base, held) = got.swap_remove((seed / 13) % got.len())?
+            assert tree_give(mut t, base, held) == 0
+            assert vector_give(mut v, base, held) == 0
+            assert avl_give(mut a, base, held) == 0
+        }
+        if got.len() > most { most = got.len() }
+        if n % 500 == 0 { assert avl_sound(a) }
+    }
+    assert most > 300
+    assert t.count() == got.len() && vector_count(v) == got.len() && avl_count(a) == got.len()
+    assert avl_sound(a)
+    for (base, held) in got {
+        assert tree_give(mut t, base, held) == 0
+        assert vector_give(mut v, base, held) == 0
+        assert avl_give(mut a, base, held) == 0
+    }
+    // Everything is free again: one node, and room for the whole pool.
+    assert avl_size(a) == 1 && avl_height(a) == 1
+    assert avl_take(mut a, 0x400000, 0x4000, .Last) == 0x4000
+    assert tree_take(mut t, 0x400000, 0x4000, .Last) == 0x4000
+    assert vector_take(mut v, 0x400000, 0x4000, .Last) == 0x4000
+}
+
+test "the tree of twenty thousand ranges stays balanced" {
+    let a = Avl.new(0, 20000 * 0x1000)
+    for _ in 0..20000u64 { assert avl_take(mut a, 0x1000, 0x1000, .First) < MAX - 6 }
+    assert avl_size(a) == 20000
+    // A balanced tree of 20,000 nodes is 15 high. An AVL tree may be 1.44 times that.
+    assert avl_height(a) <= 21
+    assert avl_sound(a)
+    for i in 0..10000u64 { assert avl_give(mut a, i * 0x2000, 0x1000) == 0 }
+    assert avl_size(a) == 20000
+    assert avl_sound(a)
+    for i in 0..10000u64 { assert avl_give(mut a, i * 0x2000 + 0x1000, 0x1000) == 0 }
+    assert avl_size(a) == 1
+}

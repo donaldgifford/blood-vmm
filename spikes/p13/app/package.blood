@@ -1,0 +1,6 @@
+Package {
+    name: "engines"
+    version: "0.1.0"
+    entry: "engines.main"
+    deps: [Dep { name: "vm_allocator" }]
+}

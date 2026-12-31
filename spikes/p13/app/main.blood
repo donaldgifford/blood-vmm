@@ -1,0 +1,86 @@
+namespace engines
+
+// engines ENGINE SCENARIO N
+//
+//   ENGINE    vector, btree or avl
+//   SCENARIO  comb   fill a pool of N pages by first fit, free every other
+//                    page, take those back by exact address
+//             walk   the same comb, then 200 first fits of two pages, each
+//                    of which passes every one-page gap before it fits
+//             ends   N ranges taken by last fit and freed again, top first
+//             pools  N pools of 30 ranges each, made, filled and emptied
+//
+// Prints `done=COUNT`. The runner times the process.
+
+priv const PAGE: u64 = 0x1000
+priv const POOL: u64 = 0x100000
+
+/// One pool in the engine asked for. A `match` cannot change what it
+/// looks at, so the engine is the one vector that is not empty.
+priv struct Pool { v: Vec<Vector>, b: Vec<vm_allocator.Addresses>, a: Vec<Avl> }
+
+priv fn pool(engine: str, base: u64, len: u64) -> Pool fails { vm_allocator.Refused } {
+    let p = Pool { v: [], b: [], a: [] }
+    if engine == "vector" { p.v.push(Vector.new(base, len)) } else if engine == "avl" { p.a.push(Avl.new(base, len)) } else { p.b.push(vm_allocator.Addresses.new(base, len)?) }
+    p
+}
+
+priv fn take(mut p: Pool, len: u64, align: u64, policy: vm_allocator.Policy) -> u64 fails { vm_allocator.Refused } {
+    if p.v.len() == 1 { return p.v[0].allocate(len, align, policy)? }
+    if p.a.len() == 1 { return p.a[0].allocate(len, align, policy)? }
+    p.b[0].allocate(len, align, policy)?.base
+}
+
+priv fn give(mut p: Pool, base: u64, len: u64) fails { vm_allocator.Refused } {
+    if p.v.len() == 1 { return p.v[0].free(base, len)? }
+    if p.a.len() == 1 { return p.a[0].free(base, len)? }
+    p.b[0].free(vm_allocator.Range { base, len })?
+}
+
+priv fn comb(mut p: Pool, n: u64) -> u64 fails { vm_allocator.Refused } {
+    for _ in 0..n { let _ = take(mut p, PAGE, PAGE, .First)? }
+    for i in 0..(n / 2) { give(mut p, POOL + 2 * i * PAGE, PAGE)? }
+    n / 2
+}
+
+priv fn run(engine: str, scenario: str, n: u64) -> u64 fails { vm_allocator.Refused } {
+    if scenario == "pools" {
+        let done: u64 = 0
+        for _ in 0..n {
+            let p = pool(engine, POOL, 64 * PAGE)?
+            for k in 0..30u64 {
+                let policy: vm_allocator.Policy = if k % 3 == 0 { .First } else if k % 3 == 1 { .Last } else { .Exact { base: POOL + (20 + k) * PAGE } }
+                let _ = take(mut p, PAGE, PAGE, policy)?
+            }
+            for k in 0..10u64 { give(mut p, POOL + (22 + 3 * k) * PAGE, PAGE)? }
+            done = done + 40
+        }
+        return done
+    }
+    // Room above the comb for the two-page requests of `walk`.
+    let p = pool(engine, POOL, (n + 400) * PAGE)?
+    if scenario == "ends" {
+        for _ in 0..n { let _ = take(mut p, PAGE, PAGE, .Last)? }
+        for i in 0..n { give(mut p, POOL + (400 + i) * PAGE, PAGE)? }
+        return 2 * n
+    }
+    let gaps = comb(mut p, n)?
+    if scenario == "walk" {
+        for _ in 0..200u64 { let _ = take(mut p, 2 * PAGE, PAGE, .First)? }
+        return n + gaps + 200
+    }
+    for i in 0..gaps { let _ = take(mut p, PAGE, 1, .Exact { base: POOL + 2 * i * PAGE })? }
+    n + 2 * gaps
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env } {
+    let args = std.os.args()
+    if args.len() < 3 { return 2 }
+    let n = try { args[2].parse_u64()? } catch {
+        std.Malformed { .. } => 0
+        std.Overflow { .. } => 0
+    }
+    let done = try { run(args[0], args[1], n)? } catch { vm_allocator.Refused { .. } => 0 }
+    let _ = try { std.sys.Stdio.write_out("done=$done\n")?; true } catch { std.sys.IoError { .. } => false }
+    if done > 0 { 0 } else { 1 }
+}
