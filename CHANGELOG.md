@@ -56,6 +56,11 @@ this project adheres to [Semantic Versioning](https://semver.org/).
 - Accept ADR-0003 and record the worker lifecycle
 - Record vm_allocator as Pure
 - Record P13 and its result for vm_allocator
+- Record the audit against rust-vmm and its fixes
+
+### Performance
+
+- *(pkg)* Sort bus and memory lookups and stop allocating per exit
 
 ### Miscellaneous Tasks
 
