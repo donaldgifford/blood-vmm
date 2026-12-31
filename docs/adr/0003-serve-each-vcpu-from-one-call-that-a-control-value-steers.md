@@ -1,7 +1,7 @@
 ---
 id: ADR-0003
 title: "Serve each vCPU from one call that a control value steers"
-status: Proposed
+status: Accepted
 author: Donald Gifford
 created: 2026-12-30
 ---
@@ -111,6 +111,7 @@ From [P12](../evidence/p12.md), on real KVM with the real `kvm` and `vmm_sys` pa
 <!--docz:neutral:start-->
 ### Neutral
 
+- Built in `machine` as `Control`, with [PKG-04](../evidence/pkg-04.md) as the record. The control holds the channel, is released when the session is over, and has a request that does not wait.
 - ADR-0001 and ADR-0002 stand. This adds to point 5 of ADR-0001 and builds on ADR-0002.
 - `Machine.run` in Phase 1 is the special case of a session that is never paused. Its exit dispatch does not change.
 - More than one vCPU is not decided here. A worker thread cannot borrow a linear value such as the VM, so several workers cannot each create a vCPU from one machine as things stand. That needs its own experiment.
@@ -135,6 +136,7 @@ From [P12](../evidence/p12.md), on real KVM with the real `kvm` and `vmm_sys` pa
 ## References
 
 - [P12 evidence](../evidence/p12.md) and `spikes/p12/`
+- [PKG-04](../evidence/pkg-04.md): the decision as built in `machine`
 - [PKG-03](../evidence/pkg-03.md): a vCPU borrows its VM and runs inside one machine operation
 - [ADR-0001](0001-tie-guest-ram-to-kvm-slots-with-borrowed-pins-inside-a-machine.md) and [ADR-0002](0002-stop-a-running-vcpu-with-a-blocked-signal-and-the-kvm-signal.md)
 - [IMPL-0002](../impl/0002-delivery-roadmap.md), Phase 2

@@ -213,9 +213,9 @@ Nothing exists yet, so every interface here is new. Names describe behavior. The
 | Kvm | open, api_version, check_extension, run_mapping_size, create_vm | Require API 12. Preserve integer capability values, including zero |
 | Vm | create_vcpu, install_slot, remove_slot, close | Same address space as creator. One authoritative slot table. Holds the mapping behind every slot. Cannot close while a vCPU exists |
 | Region | initialize, copy_in, copy_out | Guest addressing over RAM a VM holds. Stable base and length while the slot exists |
-| Machine | load, read, run | Sole coordinator of VM, regions and vCPUs. As built in Phase 1, `run` creates, runs and closes one vCPU, and each vCPU number runs once. Start, join and resume wait for Phase 2 |
+| Machine | load, read, run | Sole coordinator of VM, regions and vCPUs. `run` creates one vCPU, serves it for its whole life and closes it, and each vCPU number is served once. The thread that calls `run` is the worker, so start and join are the caller's fork and join. See [ADR-0003](../adr/0003-serve-each-vcpu-from-one-call-that-a-control-value-steers.md) |
 | Vcpu | configure, run_once, respond, finish_pending | Exactly one execution owner. One outstanding exit at most. Borrows its VM |
-| StopHandle | request_stop | Can notify the worker without exposing its descriptor or mutable run page |
+| Control | pause, resume, stop | Can steer the worker without exposing its descriptor or mutable run page. A pause is acknowledged by the worker before `pause` returns |
 | Bus | register_range, dispatch | Reject overlap, overflow and unsupported widths before invoking a device |
 
 | Contract | Package |
@@ -223,7 +223,7 @@ Nothing exists yet, so every interface here is new. Names describe behavior. The
 | Kvm, Vm, Vcpu | `kvm` |
 | Region | `vm_memory` |
 | Bus and the device interface | `vm_device` |
-| Machine, StopHandle, the exit dispatcher | `machine` |
+| Machine, Control, the exit dispatcher | `machine` |
 | x86_64 register and CPU setup | A module inside `machine`, so another architecture or host can be added beside it |
 
 `kvm` produces typed exits, sets each vCPU's signal mask and exports the calls that block, send and take the stop signal. `machine` runs the vCPU loop, routes exits to the bus and owns the worker a stop request targets.
@@ -239,7 +239,7 @@ Use linear resources where the compiler can enforce consumption. Test early retu
 | --- | --- | --- |
 | Slot entry | Slot ID, guest range, retained region, registration state | Machine, one table per VM |
 | Pending reply | vCPU, exit ID, direction, expected size, private destination | Vcpu, at most one |
-| Stop state | Requested flag, worker identity | Machine, shared with StopHandle |
+| Control state | One word with the wanted state and a request count, the count last acknowledged, worker identity, a wake channel | Control, shared by view with the worker |
 | Host error | Operation, descriptor kind, optional slot or vCPU ID, errno, failure category | Returned to the caller |
 
 Failure categories stay distinct: unsupported capability, invalid state, malformed exit, guest shutdown and host syscall failure.

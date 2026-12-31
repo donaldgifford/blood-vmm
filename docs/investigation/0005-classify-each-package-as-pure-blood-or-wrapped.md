@@ -118,7 +118,7 @@ Five capabilities are settled and none needed a wrapper. Both caveats recorded o
 | `kvm` | kvm-ioctls | C02, C03, C05, C06 | P05, P06, P07 | Pure | Built in `pkg/kvm`. [PKG-02](../evidence/pkg-02.md), corrected by [PKG-03](../evidence/pkg-03.md) so that a vCPU borrows its VM |
 | `vm_memory` | vm-memory | C04, C05. C09 for concurrent access | P03, P04, P09 | Unknown | Built in `pkg/vm_memory` with synchronous access only, which needs C04 and C05. [PKG-02](../evidence/pkg-02.md). The status waits on C09 |
 | `vm_device` | vm-device | None | Its own tests | Pure | Built in `pkg/vm_device`: a bus and a device service. [PKG-03](../evidence/pkg-03.md) |
-| `machine` | none | C05, C07, C08 | P08, P11 | Pure | Built in `pkg/machine` for one vCPU that runs once. [PKG-03](../evidence/pkg-03.md) |
+| `machine` | none | C05, C07, C08 | P08, P11 | Pure | Built in `pkg/machine` for one vCPU that can be paused, resumed and stopped. [PKG-03](../evidence/pkg-03.md), [PKG-04](../evidence/pkg-04.md) |
 | `vm_allocator` | vm-allocator | None | Its own tests | Unknown | |
 | `vm_superio` | vm-superio | None | Its own tests | Unknown | |
 | `linux_loader` | linux-loader | None beyond `vm_memory` | Its own tests | Unknown | |
@@ -154,7 +154,7 @@ Eight of ten capabilities are Pure and none has needed a wrapper. This document 
 <!--docz:recommendation:start-->
 ## Recommendation
 
-1. Decide [ADR-0003](../adr/0003-serve-each-vcpu-from-one-call-that-a-control-value-steers.md), then add the worker lifecycle to `machine`. Phase 1 is complete, with [PKG-03](../evidence/pkg-03.md) as its record. [P12](../evidence/p12.md) showed a vCPU paused and resumed from another thread without being recreated, by serving it from one call.
+1. Build `vm_superio` and `vm_allocator`, the rest of Phase 2. The worker lifecycle is in `machine` for one vCPU, as [ADR-0003](../adr/0003-serve-each-vcpu-from-one-call-that-a-control-value-steers.md) decides, with [PKG-04](../evidence/pkg-04.md) as its record. More than one vCPU needs its own experiment first: a worker thread cannot borrow the VM.
 2. Run P09 and P10 when device work is near. They answer C09 and C10, which only the virtio and event packages need.
 3. Keep every owner that the kernel ties to another tied in the types. PKG-03 found a vCPU that could outlive its VM, with a C program that shows the guest reading freed RAM. Check each new owner against what the kernel keeps alive, not only against which descriptor was closed.
 4. Start `vm_allocator` and `vm_superio` whenever convenient. They are independent of every open capability. `vm_superio`'s serial port is the first real device for the `vm_device` bus.

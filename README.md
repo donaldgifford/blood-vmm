@@ -12,7 +12,8 @@ wrapper is recorded in an ADR and tracked in the
 [package tracker](docs/investigation/0005-classify-each-package-as-pure-blood-or-wrapped.md).
 C probes are independent verification tools.
 The first integration example, `examples/hello_guest`, uses the public
-packages to run a guest that writes `B` to port `0xe9` and halts.
+packages to run a guest that writes `B` to port `0xe9` and halts, and to
+pause, resume and stop one from another thread.
 
 There is no runnable VMM yet. The feasibility experiments for a single-vCPU
 guest pass, and the Phase 1 packages are in [`pkg/`](pkg/README.md): `vmm_sys`,

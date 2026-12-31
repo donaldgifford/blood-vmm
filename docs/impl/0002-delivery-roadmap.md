@@ -157,8 +157,8 @@ Starts after the managed worker gate. The serial model and address allocator are
 <!--docz:tasks:start-->
 #### Tasks
 
-- [x] Decide how a vCPU lasts across pause and resume. [P12](../evidence/p12.md) tried the shapes, and [ADR-0003](../adr/0003-serve-each-vcpu-from-one-call-that-a-control-value-steers.md) proposes one.
-- [ ] Add the worker lifecycle to `machine`, as ADR-0003 decides once it is accepted.
+- [x] Decide how a vCPU lasts across pause and resume. [P12](../evidence/p12.md) tried the shapes, and [ADR-0003](../adr/0003-serve-each-vcpu-from-one-call-that-a-control-value-steers.md) chose one.
+- [x] Add the worker lifecycle to `machine`, as ADR-0003 decides. [PKG-04](../evidence/pkg-04.md) is the record. It covers one vCPU.
 - [ ] Build `vm_superio` with its own example.
 - [ ] Build `vm_allocator` with its own example.
 
@@ -167,7 +167,7 @@ Starts after the managed worker gate. The serial model and address allocator are
 <!--docz:criteria:start-->
 #### Success Criteria
 
-- A busy guest is stopped and joined.
+- A busy guest is stopped and joined. Met, and it can be paused and resumed: [PKG-04](../evidence/pkg-04.md).
 - Serial output is routed.
 - Overlapping resources are rejected.
 
