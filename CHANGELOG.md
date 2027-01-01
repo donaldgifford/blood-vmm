@@ -29,6 +29,7 @@ this project adheres to [Semantic Versioning](https://semver.org/).
 - *(spikes)* Add P14 to boot the pinned Linux kernel from C
 - *(kvm)* Add the requests a Linux boot needs
 - *(linux_loader)* Plan a kernel load and build its boot inputs
+- *(kvm)* Return how many registers set_msrs set
 
 ### Bug Fixes
 
@@ -71,6 +72,7 @@ this project adheres to [Semantic Versioning](https://semver.org/).
 - Record the boot requests in PKG-09
 - Record linux_loader in PKG-10
 - Check the KVM_SET_FPU finding against kernel source
+- Amend RFC-0001 to name the consumers the packages serve
 
 ### Performance
 
