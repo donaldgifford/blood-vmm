@@ -83,6 +83,8 @@ Borrowing across packages, all from `spikes/p04b`:
 - A C structure that ends in a flexible array is declared with a fixed number of entries and a count: `FLEX` and `END_FLEX` in `gen.c`. The package refuses a count above the room before the host call. `docs/evidence/pkg-09.md`.
 - To test a request that sets vCPU state, have a small real-mode guest read the state and write it to a port. `KVM_SET_FPU` before the guest has used the FPU does not reach the guest on the recorded host, and it never sets MXCSR. Saving and restoring FPU state needs the XSAVE requests.
 - `tests/run.sh` runs a planted defect against the tests of its own package and of the packages that depend on it, several defects at a time. `DEFECT_JOBS=1` plants them one by one and `GATE_TIMES=1` lists the slowest. Do not raise the default of four without comparing failure counts with a serial run: at eight, timing tests in `machine` changed their answers.
+- A `priv` item in one test file is not visible from another test file of the same package. Tests that share a rig go in the same file.
+- A layer parameter cannot be a local of the function that holds the `provide`: the compiler reports `layer_captures_borrow`. Take the value as a parameter of that function.
 - In `tests/run.sh` a planted defect must compile. Inside the double-quoted `sed` there, `&` is the match and `\&` is a literal ampersand.
 - To stop a `for_each` or `for_each_range` early, `fail` from the closure and catch it around the call. Write the call with no `?`: with one, the compiler reports that nothing can fail.
 - A `match` cannot change what it looks at (`match mut x` is a syntax error). To hold one of several mutable things, give each its own field.
