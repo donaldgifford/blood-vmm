@@ -50,7 +50,7 @@ stage() {
   mkdir -p "${dir}/pkg"
   cp -r "${ROOT}/pkg/vm_allocator" "${dir}/pkg/vm_allocator"
   cp -r "${HERE}/app" "${dir}/app"
-  printf 'Workspace {\n    members: ["pkg/vm_allocator", "app"]\n    toolchain: "0.0.29"\n}\n' > "${dir}/workspace.blood"
+  printf 'Workspace {\n    members: ["pkg/vm_allocator", "app"]\n    toolchain: "0.0.30"\n}\n' > "${dir}/workspace.blood"
   printf '%s' "${dir}"
 }
 

@@ -1,6 +1,6 @@
 # P08 • Native thread ownership and cancellation
 
-Run `./run.sh`. It needs `blood` 0.0.29, a C compiler, the Linux UAPI headers
+Run `./run.sh`. It needs `blood` 0.0.30, a C compiler, the Linux UAPI headers
 and read-write access to `/dev/kvm`. Without KVM it reports BLOCKED.
 
 A forked worker creates a VM and a vCPU, then blocks in `KVM_RUN` on a guest

@@ -1,6 +1,6 @@
 # P11 • Repeated lifecycle and fault injection
 
-Run `./run.sh`. It needs `blood` 0.0.29 and `jq`. The second half needs
+Run `./run.sh`. It needs `blood` 0.0.30 and `jq`. The second half needs
 read-write access to `/dev/kvm`. Without it the result is BLOCKED.
 
 This is the first spike that builds a machine the way

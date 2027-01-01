@@ -37,3 +37,4 @@ Spikes are rerun on every toolchain upgrade. A record keeps the compiler it was 
 | --- | --- | --- | --- |
 | 2026-12-29 | 0.0.26 (9278c48e) | P00 to P05 PASS | [P00](p00.md): the compiler now refuses an undeclared dependency. [P04](p04.md): reading a private field from another package is now refused |
 | 2026-12-31 | 0.0.29 (60aab0c7) | P00 to P08, P04b, P11 to P14 and the package gate PASS | None. No source file changed. 0.0.27 and 0.0.28 were skipped: [INV-0006](../investigation/0006-compare-bloodvm-with-blood-vmm.md) |
+| 2027-01-01 | 0.0.30 (b47e811c) | P00 to P08, P04b, P11 to P14 and the package gate PASS | None. No source file changed, no refused case changed its diagnostic, and `blood lint` gives the same advice as on 0.0.29 |

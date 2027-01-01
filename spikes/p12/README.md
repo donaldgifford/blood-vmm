@@ -1,6 +1,6 @@
 # P12 • A vCPU that lasts across pause and resume
 
-Run `./run.sh`. It needs `blood` 0.0.29. The second half needs read-write
+Run `./run.sh`. It needs `blood` 0.0.30. The second half needs read-write
 access to `/dev/kvm`. Without it the result is BLOCKED.
 
 Phase 1 left `machine` with a vCPU that runs once: `Machine.run` creates it,

@@ -56,7 +56,7 @@ stage() {
   mkdir -p "${dir}"
   cp -r "${ROOT}/pkg" "${dir}/pkg"
   cp -r "${HERE}/app" "${dir}/app"
-  printf 'Workspace {\n    members: ["pkg/vmm_sys", "pkg/kvm_bindings", "pkg/kvm", "app"]\n    toolchain: "0.0.29"\n}\n' > "${dir}/workspace.blood"
+  printf 'Workspace {\n    members: ["pkg/vmm_sys", "pkg/kvm_bindings", "pkg/kvm", "app"]\n    toolchain: "0.0.30"\n}\n' > "${dir}/workspace.blood"
   printf '%s' "${dir}"
 }
 
