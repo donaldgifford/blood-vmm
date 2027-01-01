@@ -1,0 +1,7 @@
+namespace consumer
+
+// A command line built by hand could be longer than its capacity.
+pub fn forge_cmdline() -> u64 fails { linux_loader.BadCmdline } {
+    let line = linux_loader.Cmdline { boot_args: [0x61, 0x62, 0x63, 0x64], init_args: [], capacity: 2 }
+    line.terminated()?.len()
+}

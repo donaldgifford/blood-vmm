@@ -1,0 +1,33 @@
+namespace linux_loader
+
+// tests/conformance/boot_params compares the whole page with C. These
+// cover what needs no C.
+
+priv fn u32_at(page: [u8], at: u64) -> u32 { std.bytes.load_u32_le(page, at) }
+
+test "boot params: a new page has the magic values and nothing else" {
+    let page = BootParams.new().into_bytes()
+    assert page.len() == BOOT_PARAMS_LEN
+    assert std.bytes.load_u16_le(page, 0x1FE) == 0xAA55
+    assert u32_at(page, 0x202) == 0x53726448
+    assert page[0x210] == 0xFF
+    assert u32_at(page, 0x230) == 0x1000000
+    let set: u64 = 0
+    for b in page { if b != 0 { set = set + 1 } }
+    // Two bytes of flag, four of magic, one of loader type, one of alignment.
+    assert set == 8
+}
+
+test "boot params: the memory map takes 128 ranges and refuses the next" {
+    let b = BootParams.new()
+    for i in 0..128u64 { b.add_e820(i * 0x1000, 0x1000, E820_RAM)? }
+    assert b.e820_entries() == 128
+    let full = try { b.add_e820(0, 1, E820_RESERVED)?; false } catch { E820Full {} => true }
+    assert full
+    assert b.e820_entries() == 128
+    let page = b.into_bytes()
+    // The last range ends 3,280 bytes in, and the refused one wrote nothing.
+    assert std.bytes.load_u64_le(page, 0x2D0 + 127 * 20) == 127 * 0x1000
+    assert u32_at(page, 0x2D0 + 127 * 20 + 16) == E820_RAM
+    assert page[0x2D0 + 128 * 20] == 0
+}

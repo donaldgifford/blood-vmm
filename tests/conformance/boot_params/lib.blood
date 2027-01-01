@@ -1,0 +1,22 @@
+namespace boot_params
+
+// Compares the page linux_loader builds with the one C builds from the
+// kernel's header. The C is linked into this test package only.
+
+/// Room for C's `struct boot_params`.
+@repr(C)
+priv struct Page { bytes: [u8; 4096] }
+
+priv extern service Oracle {
+    fn sizeof() -> u64 = "bp_sizeof";
+    fn e820_max() -> u64 = "bp_e820_max";
+    fn fill(mut p: Page, alignment: u32, cmdline: u32, cmdline_size: u32, ramdisk: u32, ramdisk_size: u32) = "bp_fill";
+    fn add_e820(mut p: Page, addr: u64, size: u64, kind: u32) = "bp_add_e820";
+}
+
+/// The offset of the first byte that differs, or -1.
+priv fn first_difference(mine: [u8], theirs: Page) -> i64 {
+    if mine.len() != 4096 { return -2 }
+    for i in 0..4096u64 { if mine[i] != theirs.bytes[i] { return i.to_i64() } }
+    -1
+}

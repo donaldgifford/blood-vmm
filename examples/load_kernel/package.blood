@@ -1,0 +1,8 @@
+Package {
+    name: "load_kernel"
+    version: "0.1.0"
+    entry: "load_kernel.main"
+    deps: [
+        Dep { name: "linux_loader" },
+    ]
+}

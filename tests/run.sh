@@ -18,6 +18,9 @@
 #      port on real KVM, prints examples/serial_guest/expected.txt.
 #   9. pkg/kvm_bindings/x86_64/abi.blood is what tools/kvm-bindgen prints
 #      from the kernel headers, and a copy edited by hand is refused.
+#  10. The loader example plans the load of the pinned kernel as
+#      examples/load_kernel/expected.txt says, and refuses one cut short.
+#      It downloads the kernel on its first run.
 #
 # Tests named "linux:" call the host. Tests tagged `kvm` need a /dev/kvm this
 # user can open. Without one they are left out, the defects that only they
@@ -25,7 +28,8 @@
 #
 # A defect marked `kvm:` can be caught only by a KVM test. One marked
 # `fake:` is run without the KVM tests, because with them it would spin a
-# guest that nothing can stop. One marked `hangs:` leaves a thread waiting
+# guest that nothing can stop, or because it is in a package no KVM test
+# reaches. One marked `hangs:` leaves a thread waiting
 # for ever, so only the machine tests are run and they get HANG_LIMIT.
 # A defect must compile: one the compiler refuses is counted as a failure of
 # the gate, because no test judged it.
@@ -173,6 +177,44 @@ readonly DEFECTS=(
   "kvm:a long unclaimed read is zero|pkg/machine/run.blood|s/for _ in 0..size { data.push(OPEN_BUS) }/for _ in 0..size { data.push(0) }/"
   "fake:a string input reads its first access only|pkg/machine/run.blood|s/^        at = at + width\$/        at = data.len()/"
   "kvm:MMIO write routed to the next address|pkg/machine/run.blood|s/let _ = write_or_drop(buses.mmio, addr, one\[0..n\]) }/let _ = write_or_drop(buses.mmio, addr + 1, one[0..n]) }/"
+  "fake:ELF magic unchecked|pkg/linux_loader/elf.blood|s/if !std.bytes.eq(image\[0..4\], \[0x7F, 0x45, 0x4C, 0x46\]) {/if image.len() == 1 {/"
+  "fake:a 32-bit image is accepted|pkg/linux_loader/elf.blood|s/if image\[EI_CLASS\] != ELFCLASS64 {/if image[EI_CLASS] == 77 {/"
+  "fake:a big-endian image is accepted|pkg/linux_loader/elf.blood|s/if image\[EI_DATA\] != ELFDATA2LSB {/if image[EI_DATA] == 77 {/"
+  "fake:program header size unchecked|pkg/linux_loader/elf.blood|s/.to_u64() != PHDR_LEN { fail/.to_u64() == 7 { fail/"
+  "fake:program headers may overlap the ELF header|pkg/linux_loader/elf.blood|s/if phoff < EHDR_LEN {/if phoff < 1 {/"
+  "fake:an entry point one byte below high memory is accepted|pkg/linux_loader/elf.blood|s/if entry < low {/if entry + 1 < low {/"
+  "fake:the load offset is not added to the entry point|pkg/linux_loader/elf.blood|s/match add(k, entry) { .Some(sum) => sum,/match add(k, entry) { .Some(sum) => sum - k,/"
+  "fake:the load offset is not added to a piece|pkg/linux_loader/elf.blood|s/match add(k, paddr) { .Some(sum) => sum,/match add(k, paddr) { .Some(sum) => sum - k,/"
+  "fake:a piece past the end of the image is accepted|pkg/linux_loader/elf.blood|s/if !inside(image, offset, filesz) {/if !inside(image, offset, 0) {/"
+  "fake:a piece that ends with the image is refused|pkg/linux_loader/elf.blood|s/at <= image.len() \&\& len <= image.len() - at/at <= image.len() \&\& len < image.len() - at/"
+  "fake:a piece longer in the file than in memory is accepted|pkg/linux_loader/elf.blood|s/if filesz > memsz {/if filesz > memsz + 1 {/"
+  "fake:the end is the last segment and not the highest|pkg/linux_loader/elf.blood|s/if end > out.kernel_end { out.kernel_end = end }/out.kernel_end = end/"
+  "fake:a segment with no file bytes becomes a piece|pkg/linux_loader/elf.blood|s/if kind != PT_LOAD || filesz == 0 {/if kind != PT_LOAD {/"
+  "fake:an address sum that overflows is not seen|pkg/linux_loader/elf.blood|s/if a > U64_MAX - b { .None }/if a > U64_MAX { .None }/"
+  "fake:any vendor is taken for the PVH note|pkg/linux_loader/elf.blood|s/\[0x58, 0x65, 0x6E, 0x00\]) {/image[at + NHDR_LEN..at + NHDR_LEN + PVH_NAME_LEN]) {/"
+  "fake:note names are not padded to four bytes|pkg/linux_loader/elf.blood|s/let name_len = align4(namesz)/let name_len = namesz/"
+  "fake:a PVH note too short for an address is accepted|pkg/linux_loader/elf.blood|s/if descsz < 4 {/if descsz < 1 {/"
+  "fake:the PVH note is read when a load offset is given|pkg/linux_loader/elf.blood|s/.Some(_) => .Ignored,/.Some(_) => pvh_note(image, offset, filesz)?,/"
+  "fake:a command line of no capacity is accepted|pkg/linux_loader/cmdline.blood|s/if capacity == 0 {/if capacity == 99999 {/"
+  "fake:the terminating zero is not counted|pkg/linux_loader/cmdline.blood|s/let n = c.boot_args.len() + 1/let n = c.boot_args.len() + 0/"
+  "fake:no space between two arguments|pkg/linux_loader/cmdline.blood|s/let between: u64 = if c.boot_args.is_empty() { 0 } else { 1 }/let between: u64 = if c.boot_args.is_empty() { 0 } else { 0 }/"
+  "fake:a key may hold a space|pkg/linux_loader/cmdline.blood|s/if has(key, SPACE) {/if has(key, 0) {/"
+  "fake:a key may hold an equals sign|pkg/linux_loader/cmdline.blood|s/if has(key, EQUALS) {/if has(key, 0) {/"
+  "fake:a value with a space needs no quotes|pkg/linux_loader/cmdline.blood|s/if has(value, SPACE) \&\& !quoted(value) {/if has(value, 0) \&\& !quoted(value) {/"
+  "fake:a quote inside a value is accepted|pkg/linux_loader/cmdline.blood|s/if quote_inside(value) {/if quote_inside(value) \&\& value.len() == 999 {/"
+  "fake:control characters are printable|pkg/linux_loader/cmdline.blood|s/if b < SPACE || b > TILDE { return false }/if b > TILDE { return false }/"
+  "fake:tabs and newlines at the ends are not trimmed|pkg/linux_loader/cmdline.blood|s/b == SPACE || (b >= 0x09 \&\& b <= 0x0D)/b == SPACE/"
+  "fake:the init separator is not counted|pkg/linux_loader/cmdline.blood|s/{ INIT_ARGS_SEPARATOR_LEN } else { 1 }/{ 1 } else { 1 }/"
+  "fake:arguments for init alone are accepted|pkg/linux_loader/cmdline.blood|s/\&\& !c.init_args.is_empty() { fail BadCmdline { why: .NoBootArgsInserted/\&\& c.capacity == 0 { fail BadCmdline { why: .NoBootArgsInserted/"
+  "fake:a key with no values is accepted|pkg/linux_loader/cmdline.blood|s/if vals.len() == 0 {/if vals.len() == 99 {/"
+  "fake:the second value follows no comma|pkg/linux_loader/cmdline.blood|s/if i > 0 { slug.push(COMMA) }/if i > 1 { slug.push(COMMA) }/"
+  "fake:half a boot flag|pkg/linux_loader/boot_params.blood|s/put(mut b.page, HDR_BOOT_FLAG, 2, /put(mut b.page, HDR_BOOT_FLAG, 1, /"
+  "fake:a memory map entry takes 24 bytes|pkg/linux_loader/boot_params.blood|s/priv const E820_ENTRY_LEN: u64 = 20/priv const E820_ENTRY_LEN: u64 = 24/"
+  "fake:a 129th memory range is accepted|pkg/linux_loader/boot_params.blood|s/if n >= E820_MAX_ENTRIES {/if n > E820_MAX_ENTRIES {/"
+  "fake:the memory range count is not raised|pkg/linux_loader/boot_params.blood|s/b.page\[E820_ENTRIES\] = (n + 1).to_u8()/b.page[E820_ENTRIES] = n.to_u8()/"
+  "fake:a memory range kind is two bytes|pkg/linux_loader/boot_params.blood|s/put(mut b.page, at + 16, 4, kind.to_u64())/put(mut b.page, at + 16, 2, kind.to_u64())/"
+  "fake:the command line size is written to its pointer|pkg/linux_loader/boot_params.blood|s/put(mut b.page, HDR_CMDLINE_SIZE, 4, size.to_u64())/put(mut b.page, HDR_CMD_LINE_PTR, 4, size.to_u64())/"
+  "fake:the ramdisk size is dropped|pkg/linux_loader/boot_params.blood|s/put(mut b.page, HDR_RAMDISK_SIZE, 4, size.to_u64())/put(mut b.page, HDR_RAMDISK_SIZE, 4, 0)/"
 )
 
 # Seconds one test run may take. A planted defect can make a guest unstoppable.
@@ -467,6 +509,27 @@ run_board() {
   done
 }
 
+run_loader() {
+  local dir profile kernel
+  note "== loader example: the load of the pinned kernel is planned"
+  if ! kernel="$("${ROOT}/tools/guest-kernel/fetch.sh")"; then
+    bad "the pinned kernel could not be fetched"
+    return
+  fi
+  head -c 4194304 "${kernel}" > "${WORK}/short-kernel"
+  dir="$(stage loader)"
+  for profile in dev release; do
+    if (cd "${dir}" && blood --db "${dir}.db" build load_kernel.main "--${profile}" -o "${WORK}/loader-${profile}" > "${WORK}/loader-${profile}.log" 2>&1); then
+      expect "${profile}: the plan is the expected one" "$(cat "${ROOT}/examples/load_kernel/expected.txt")" "$(timeout 20 "${WORK}/loader-${profile}" "${kernel}" 2>&1 || true)"
+      # Control: a kernel cut to 4 MiB ends inside its first segment.
+      expect "${profile}: a kernel cut short is refused" "refused=Why.ReadKernelImage" "$(timeout 20 "${WORK}/loader-${profile}" "${WORK}/short-kernel" 2>&1 || true)"
+    else
+      bad "${profile}: build failed"
+      sed 's/^/        /' "${WORK}/loader-${profile}.log" | head -n 20
+    fi
+  done
+}
+
 run_serial() {
   local dir profile
   note "== serial example: a guest echoes text through the serial port"
@@ -493,6 +556,7 @@ main() {
   run_defects
   run_kernel
   run_board
+  run_loader
   run_serial
   run_example
   if [[ "${failures}" -eq 0 && "${HAVE_KVM}" -eq 0 ]]; then

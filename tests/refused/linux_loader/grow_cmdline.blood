@@ -1,0 +1,10 @@
+namespace consumer
+
+// The capacity is the room the VMM left in guest memory. Raising it after
+// the fact would let the line run past that room.
+pub fn grow_cmdline() -> u64 fails { linux_loader.BadCmdline } {
+    let line = linux_loader.Cmdline.new(4)?
+    line.capacity = 4096
+    line.insert("console", "ttyS0")?
+    line.terminated()?.len()
+}

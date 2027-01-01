@@ -1,0 +1,10 @@
+kernel_load=0x2355fa0
+kernel_end=0x2830000
+pvh=0x2355b80
+piece file=0x200000 len=0x11b53a8 guest=0x1000000
+piece file=0x1400000 len=0x369000 guest=0x2200000
+bytes_to_copy=0x151e3a8
+cmdline=console=ttyS0 reboot=k panic=1 pci=off
+cmdline_size=38
+e820_entries=2
+boot_params_len=4096

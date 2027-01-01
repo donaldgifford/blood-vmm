@@ -1,0 +1,93 @@
+namespace load_kernel
+
+// Plans the load of a kernel image and prints the plan, with the command
+// line and the memory map a direct boot would give it. It copies nothing
+// and starts no guest: it shows what linux_loader tells a VMM to do.
+//
+//   load_kernel PATH
+//
+// tests/run.sh runs it on the pinned kernel and compares the output with
+// expected.txt.
+
+/// No kernel this example is given is larger than 256 MiB.
+priv const IMAGE_MAX: u64 = 0x10000000
+
+/// The memory map of the boot reference in spikes/p14: 256 MiB of RAM with
+/// the hole below one mebibyte left out.
+priv const LOW_RAM_END: u64 = 0x9FC00
+priv const HIGH_RAM_START: u64 = 0x100000
+priv const RAM_LEN: u64 = 0x10000000
+priv const CMDLINE_ADDR: u32 = 0x20000
+priv const CMDLINE_CAPACITY: u64 = 4096
+
+priv fn hex(x: u64) -> str {
+    let digits = std.bytes.of_str("0123456789abcdef")
+    let back: Vec<u8> = []
+    let left = x
+    loop {
+        back.push(digits[left & 0xF])
+        left = left >> 4
+        if left == 0 { break }
+    }
+    let out: Vec<u8> = [0x30, 0x78]
+    for i in 0..back.len() { out.push(back[back.len() - 1 - i]) }
+    std.text.from_utf8_lossy(out)
+}
+
+priv fn cmdline() -> linux_loader.Cmdline fails { linux_loader.BadCmdline } {
+    let c = linux_loader.Cmdline.new(CMDLINE_CAPACITY)?
+    c.insert("console", "ttyS0")?
+    c.insert("reboot", "k")?
+    c.insert("panic", "1")?
+    c.insert("pci", "off")?
+    c
+}
+
+priv fn report(image: [u8]) -> str fails { linux_loader.Refused, linux_loader.BadCmdline, linux_loader.E820Full } {
+    let plan = linux_loader.plan(image, .None, .Some(HIGH_RAM_START))?
+    let text = "kernel_load=${hex(plan.kernel_load)}\nkernel_end=${hex(plan.kernel_end)}\n"
+    let pvh = match plan.pvh {
+        .Present { entry } => hex(entry)
+        .Ignored => "ignored"
+        .NotPresent => "none"
+    }
+    text = "${text}pvh=$pvh\n"
+    let bytes: u64 = 0
+    for p in plan.pieces {
+        text = "${text}piece file=${hex(p.file_at)} len=${hex(p.len)} guest=${hex(p.guest_at)}\n"
+        bytes = bytes + p.len
+    }
+    text = "${text}bytes_to_copy=${hex(bytes)}\n"
+
+    let line = cmdline()?.terminated()?
+    let size = line.len() - 1
+    text = "${text}cmdline=${std.text.from_utf8_lossy(line[0..size])}\ncmdline_size=$size\n"
+
+    let params = linux_loader.BootParams.new()
+    params.set_cmdline(CMDLINE_ADDR, size.to_u32())
+    params.add_e820(0, LOW_RAM_END, linux_loader.E820_RAM)?
+    params.add_e820(HIGH_RAM_START, RAM_LEN - HIGH_RAM_START, linux_loader.E820_RAM)?
+    "${text}e820_entries=${params.e820_entries()}\nboot_params_len=${params.into_bytes().len()}\n"
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs } {
+    let args = std.os.args()
+    if args.len() != 1 {
+        let _ = try { std.sys.Stdio.write_out("usage: load_kernel PATH\n")?; true } catch { std.sys.IoError { .. } => false }
+        return 2
+    }
+    let image = try { std.sys.Fs.read_regular_bounded(args[0], IMAGE_MAX)?.into_vec() } catch {
+        std.sys.IoError { .. } => {
+            let _ = try { std.sys.Stdio.write_out("unreadable\n")?; true } catch { std.sys.IoError { .. } => false }
+            return 1
+        }
+    }
+    let ok = true
+    let text = try { report(image)? } catch {
+        linux_loader.Refused { why } => { ok = false; "refused=$why\n" }
+        linux_loader.BadCmdline { why } => { ok = false; "bad_cmdline=$why\n" }
+        linux_loader.E820Full {} => { ok = false; "e820_full\n" }
+    }
+    let wrote = try { std.sys.Stdio.write_out(text)?; true } catch { std.sys.IoError { .. } => false }
+    if ok && wrote { 0 } else { 1 }
+}

@@ -1,0 +1,6 @@
+# case diagnostic [text the diagnostic must contain]. See ../kvm/cases.txt.
+accepted ok
+forge_cmdline privacy_violation
+grow_cmdline sealed_field_write capacity is sealed to its own package
+forge_boot_params privacy_violation
+count_e820 sealed_field_write page is sealed to its own package

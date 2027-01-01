@@ -1,0 +1,184 @@
+namespace linux_loader
+
+// Plans the load of an uncompressed ELF kernel. It reads the image the
+// caller holds in memory and says which of its bytes go where in the guest.
+// It copies nothing and knows no guest memory, so the caller does the
+// copying, and a test needs only bytes.
+//
+// The rules are those of rust-vmm's linux-loader, with three more that a
+// plan needs and a loader that reads as it goes does not: the file must be
+// 64-bit, every piece must lie inside the image, and a piece may not be
+// longer in the file than in memory.
+
+priv const EHDR_LEN: u64 = 64
+priv const PHDR_LEN: u64 = 56
+priv const NHDR_LEN: u64 = 12
+
+priv const EI_CLASS: u64 = 4
+priv const EI_DATA: u64 = 5
+priv const ELFCLASS64: u8 = 2
+priv const ELFDATA2LSB: u8 = 1
+
+priv const E_ENTRY: u64 = 24
+priv const E_PHOFF: u64 = 32
+priv const E_PHENTSIZE: u64 = 54
+priv const E_PHNUM: u64 = 56
+
+priv const P_TYPE: u64 = 0
+priv const P_OFFSET: u64 = 8
+priv const P_PADDR: u64 = 24
+priv const P_FILESZ: u64 = 32
+priv const P_MEMSZ: u64 = 40
+
+priv const PT_LOAD: u32 = 1
+priv const PT_NOTE: u32 = 4
+
+/// The note type that holds a 32-bit PVH entry point.
+priv const XEN_ELFNOTE_PHYS32_ENTRY: u32 = 18
+/// The length of the note name "Xen", with its terminator.
+priv const PVH_NAME_LEN: u64 = 4
+priv const U32_MAX: u64 = 0xFFFFFFFF
+priv const U64_MAX: u64 = 0xFFFFFFFFFFFFFFFF
+
+/// Why an image was refused.
+@derive(Copy, Eq, Show)
+pub enum Why {
+    ReadElfHeader,
+    InvalidElfMagicNumber,
+    NotElf64,
+    BigEndianElfOnLittle,
+    InvalidProgramHeaderSize,
+    InvalidProgramHeaderOffset,
+    InvalidProgramHeaderAddress,
+    InvalidEntryAddress,
+    Overflow,
+    ReadProgramHeader,
+    ReadKernelImage,
+    ReadNoteHeader,
+    InvalidPvhNote,
+    MemoryOverflow,
+    FileLongerThanMemory,
+}
+
+@derive(Copy, Eq, Show)
+pub struct Refused { pub why: Why }
+
+/// Whether the kernel can be entered through the PVH boot protocol.
+@derive(Copy, Eq, Show)
+pub enum Pvh {
+    NotPresent,
+    /// The kernel has a PVH note, and a load offset was asked for. PVH
+    /// needs the kernel at the address it was built for.
+    Ignored,
+    Present { entry: u64 },
+}
+
+/// `len` bytes of the image, from `file_at`, that belong at guest physical
+/// address `guest_at`.
+@derive(Copy, Eq, Show)
+pub struct Piece { pub file_at: u64, pub len: u64, pub guest_at: u64 }
+
+/// Where a kernel goes. The guest memory from the end of a piece to the end
+/// of its segment must be zero, which fresh guest memory is.
+pub struct Plan {
+    /// The entry point.
+    pub kernel_load: u64
+    /// One past the highest guest address any segment uses.
+    pub kernel_end: u64
+    pub pvh: Pvh
+    pub pieces: Vec<Piece>
+}
+
+priv fn add(a: u64, b: u64) -> Option<u64> {
+    if a > U64_MAX - b { .None } else { .Some(a + b) }
+}
+
+/// True when `len` bytes at `at` lie inside `image`.
+priv fn inside(image: [u8], at: u64, len: u64) -> bool {
+    at <= image.len() && len <= image.len() - at
+}
+
+/// `n` rounded up to a multiple of four, as note names and descriptors are.
+priv fn align4(n: u64) -> u64 { (n + 3) & ~3u64 }
+
+/// Looks through one note segment for the PVH entry point.
+priv fn pvh_note(image: [u8], offset: u64, filesz: u64) -> Pvh fails { Refused } {
+    let read: u64 = 0
+    loop {
+        if read >= filesz { return .NotPresent }
+        let at = match add(offset, read) { .Some(at) => at, .None => fail Refused { why: .Overflow } }
+        if !inside(image, at, NHDR_LEN) { fail Refused { why: .ReadNoteHeader } }
+        let namesz = std.bytes.load_u32_le(image, at).to_u64()
+        let descsz = std.bytes.load_u32_le(image, at + 4).to_u64()
+        let kind = std.bytes.load_u32_le(image, at + 8)
+        let name_len = align4(namesz)
+        let desc_len = align4(descsz)
+        if kind == XEN_ELFNOTE_PHYS32_ENTRY && namesz == PVH_NAME_LEN {
+            if !inside(image, at + NHDR_LEN, PVH_NAME_LEN) { fail Refused { why: .ReadNoteHeader } }
+            if std.bytes.eq(image[at + NHDR_LEN..at + NHDR_LEN + PVH_NAME_LEN], [0x58, 0x65, 0x6E, 0x00]) {
+                // The entry point is 32 bits, so the descriptor must hold that much.
+                if descsz < 4 { fail Refused { why: .InvalidPvhNote } }
+                let desc_at = at + NHDR_LEN + name_len
+                if !inside(image, desc_at, 4) { fail Refused { why: .ReadNoteHeader } }
+                return .Present { entry: std.bytes.load_u32_le(image, desc_at).to_u64() }
+            }
+        }
+        if name_len > U32_MAX || desc_len > U32_MAX { fail Refused { why: .Overflow } }
+        read = read + NHDR_LEN + name_len + desc_len
+    }
+}
+
+/// Plans the load of the ELF kernel in `image`.
+///
+/// With no `kernel_offset` each segment goes to the physical address its
+/// program header names. With one, that offset is added to every address
+/// and to the entry point. With `highmem_start`, an entry point below it is
+/// refused.
+pub fn plan(image: [u8], kernel_offset: Option<u64>, highmem_start: Option<u64>) -> Plan fails { Refused } {
+    if !inside(image, 0, EHDR_LEN) { fail Refused { why: .ReadElfHeader } }
+    if !std.bytes.eq(image[0..4], [0x7F, 0x45, 0x4C, 0x46]) { fail Refused { why: .InvalidElfMagicNumber } }
+    if image[EI_CLASS] != ELFCLASS64 { fail Refused { why: .NotElf64 } }
+    if image[EI_DATA] != ELFDATA2LSB { fail Refused { why: .BigEndianElfOnLittle } }
+    if std.bytes.load_u16_le(image, E_PHENTSIZE).to_u64() != PHDR_LEN { fail Refused { why: .InvalidProgramHeaderSize } }
+    let phoff = std.bytes.load_u64_le(image, E_PHOFF)
+    if phoff < EHDR_LEN { fail Refused { why: .InvalidProgramHeaderOffset } }
+    let entry = std.bytes.load_u64_le(image, E_ENTRY)
+    match highmem_start {
+        .Some(low) => if entry < low { fail Refused { why: .InvalidEntryAddress } }
+        .None => ()
+    }
+    let kernel_load = match kernel_offset {
+        .Some(k) => match add(k, entry) { .Some(sum) => sum, .None => fail Refused { why: .Overflow } }
+        .None => entry
+    }
+    let phnum = std.bytes.load_u16_le(image, E_PHNUM).to_u64()
+    let out = Plan { kernel_load, kernel_end: 0, pvh: .NotPresent, pieces: [] }
+    // Every program header must be there before any is used, as upstream
+    // reads them all first. `phnum` is below 65,536 and a header is 56
+    // bytes, so the product cannot overflow.
+    if !inside(image, phoff, phnum * PHDR_LEN) { fail Refused { why: .ReadProgramHeader } }
+    for i in 0..phnum {
+        let at = phoff + i * PHDR_LEN
+        let kind = std.bytes.load_u32_le(image, at + P_TYPE)
+        let offset = std.bytes.load_u64_le(image, at + P_OFFSET)
+        let paddr = std.bytes.load_u64_le(image, at + P_PADDR)
+        let filesz = std.bytes.load_u64_le(image, at + P_FILESZ)
+        let memsz = std.bytes.load_u64_le(image, at + P_MEMSZ)
+        if kind != PT_LOAD || filesz == 0 {
+            if kind == PT_NOTE {
+                out.pvh = match kernel_offset { .Some(_) => .Ignored, .None => pvh_note(image, offset, filesz)? }
+            }
+            continue
+        }
+        let guest_at = match kernel_offset {
+            .Some(k) => match add(k, paddr) { .Some(sum) => sum, .None => fail Refused { why: .InvalidProgramHeaderAddress } }
+            .None => paddr
+        }
+        if !inside(image, offset, filesz) { fail Refused { why: .ReadKernelImage } }
+        if filesz > memsz { fail Refused { why: .FileLongerThanMemory } }
+        let end = match add(guest_at, memsz) { .Some(end) => end, .None => fail Refused { why: .MemoryOverflow } }
+        if end > out.kernel_end { out.kernel_end = end }
+        out.pieces.push(Piece { file_at: offset, len: filesz, guest_at })
+    }
+    out
+}

@@ -10,7 +10,6 @@ machine vm_memory
 machine vm_device
 machine vmm_sys
 machine kvm_bindings
-linux_loader vm_memory
 event_manager vmm_sys
 virtio_queue virtio_bindings
 virtio_queue vm_memory
@@ -22,6 +21,7 @@ blood_vmm machine
 
 # Test packages.
 kvm_abi kvm_bindings
+boot_params linux_loader
 
 # Examples. They may use any package.
 hello_guest machine
@@ -38,3 +38,4 @@ serial_guest vm_memory
 serial_guest vmm_sys
 serial_guest vm_device
 serial_guest vm_superio
+load_kernel linux_loader
