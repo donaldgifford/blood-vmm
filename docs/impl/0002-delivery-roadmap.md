@@ -191,12 +191,18 @@ Start with a fixed x86 boot protocol and one known kernel build. Agree on RAM ra
 - [x] Freeze the memory map. It is the table in `spikes/p14/README.md`, and P14 boots with it.
 - [x] Build `linux_loader` with its own example. [PKG-10](../evidence/pkg-10.md).
 - [x] Add to `kvm_bindings` and `kvm` the nine requests P14 needed that they lack: the interrupt controller and timer, CPUID, MSRs, the local APIC, the FPU and an interrupt line. [PKG-09](../evidence/pkg-09.md).
-- [ ] Copy the pieces of a `linux_loader` plan, the command line, the boot parameters and an initial RAM disk into guest memory from `machine` or the boot example.
-- [ ] Extend the x86_64 setup module in `machine` for CPU mode, CPUID, interrupts and timers.
+- [ ] Before the long mode work, make the package gate faster ([issue 27](https://github.com/donaldgifford/blood-vmm/issues/27)) and move to Blood 0.0.30 ([issue 26](https://github.com/donaldgifford/blood-vmm/issues/26)), in that order.
+- [ ] Copy the pieces of a `linux_loader` plan, the command line, the boot parameters and an initial RAM disk into guest memory from the boot example. A helper for it may live in a package. Nothing is forced through `machine`.
+- [ ] Extend the x86_64 setup module in `machine` for CPU mode, CPUID, interrupts and timers, as functions that take a `kvm.Vcpu` and do not need the `Machine` layer. [DESIGN-0002](../design/0002-repository-layout-and-package-boundaries.md) has the rule.
+- [ ] Boot the pinned kernel from an example that does not use `machine`, and run it in the gate. It proves the rule.
 - [ ] Deliver a device's interrupt to the guest. `vm_superio`'s serial port raises its line through `Trigger` and nothing injects it yet: [PKG-07](../evidence/pkg-07.md).
 - [ ] End the session when the guest asks for a reset. The `I8042` in `vm_superio` raises a reset line that nothing acts on yet.
 - [ ] Feed the serial port from another thread while the guest runs. PKG-07 fed it before the run only.
 - [x] Write a tiny init that prints a unique marker and powers off. `spikes/p14/init.c` prints it and asks for a restart, which the keyboard controller turns into a reset.
+- [ ] After the first Blood boot, spike more than one vCPU. [ADR-0003](../adr/0003-serve-each-vcpu-from-one-call-that-a-control-value-steers.md) leaves it undecided because a worker thread cannot borrow the VM. Moved forward from Phase 6 by [issue 24](https://github.com/donaldgifford/blood-vmm/issues/24).
+- [ ] After the first Blood boot, spike RAM that grows and RAM backed by a memfd or a file. [ADR-0001](../adr/0001-tie-guest-ram-to-kvm-slots-with-borrowed-pins-inside-a-machine.md) proved slot changes inside reserved RAM only, and `vm_memory` makes anonymous mappings only.
+- [ ] Write the matrix of what Firecracker and Cloud Hypervisor need from each package, with each gap marked built, planned or a recorded limit.
+- [ ] Read a bzImage in `linux_loader`, for this host's kernel.
 
 <!--docz:tasks:end-->
 
@@ -222,6 +228,8 @@ Begin with a split queue, one producer role and one consumer role, a fixed maxim
 #### Tasks
 
 - [ ] Build `event_manager`.
+- [ ] Add `KVM_IRQFD` and `KVM_IOEVENTFD` to `kvm`, after P10. Both consumers deliver device interrupts through eventfds.
+- [ ] Add `add_virtio_mmio_device` to the `linux_loader` command line.
 - [ ] Build `virtio_bindings` and `virtio_queue`. Test descriptor bounds, chain limits, loops, alignment, index wrap, read/write direction, reset and notification ordering against synthetic memory.
 - [ ] Build the VirtIO-MMIO transport in `virtio_device`.
 - [ ] Add a read-only block device.
@@ -242,7 +250,7 @@ Begin with a split queue, one producer role and one consumer role, a fixed maxim
 <!--docz:phase:start-->
 ### Phase 5: blood-vmm library
 
-Compose the machine, loader and selected devices behind one public API.
+Compose the machine, loader and selected devices behind one public API, as a reference composition of one machine shape. No package requires it.
 
 <!--docz:tasks:start-->
 #### Tasks
@@ -269,7 +277,11 @@ Compose the machine, loader and selected devices behind one public API.
 <!--docz:tasks:start-->
 #### Tasks
 
-- [ ] Evaluate SMP, ARM64, snapshots, vhost and process confinement, each on its own. ARM64 includes the PL031 clock, the one vm-superio device that `vm_superio` leaves out.
+- [ ] Evaluate ARM64, snapshots, vhost and process confinement, each on its own. ARM64 includes the PL031 clock, the one vm-superio device that `vm_superio` leaves out, an FDT and a PE image loader, and it splits the `kvm` host service, which carries x86_64 types today. The SMP experiment moved to Phase 3.
+- [ ] For snapshots, add the XSAVE requests and the `GET` requests for CPUID, MSRs and FPU to `kvm`, and raise the MSR table above 16 entries. `KVM_SET_FPU` is good for a boot only: [PKG-09](../evidence/pkg-09.md).
+- [ ] Build the PVH start structure in `linux_loader`. It finds the entry point and nothing enters a kernel through it.
+- [ ] Decide packages for vhost, ACPI tables, PCI and seccomp, which the two consumers use and the package map lacks.
+- [ ] Cut what a new `kvm` request costs. Each touches the host service, a raw declaration, the live layer and the fake layer.
 
 <!--docz:tasks:end-->
 

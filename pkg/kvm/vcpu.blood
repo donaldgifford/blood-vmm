@@ -41,11 +41,13 @@ pub fn Vcpu.set_cpuid2(v: Vcpu, cpuid: kvm_bindings.x86_64.Cpuid) needs { Host }
     Host.set_cpuid2(key(), v.fd.raw(), cpuid)?
 }
 
-/// Sets the first `nmsrs` registers of `msrs`. All of them or a failure:
-/// when the kernel stops at one it will not set, this fails with `EINVAL`.
-pub fn Vcpu.set_msrs(v: Vcpu, msrs: kvm_bindings.x86_64.Msrs) needs { Host } fails { std.os.Errno } {
+/// Sets the first `nmsrs` registers of `msrs`, in order, and returns how
+/// many the kernel set. It stops at the first one it will not set, so a
+/// count below `nmsrs` is the index of the register that was refused. The
+/// caller decides whether that is a failure, as with kvm-ioctls.
+pub fn Vcpu.set_msrs(v: Vcpu, msrs: kvm_bindings.x86_64.Msrs) -> u32 needs { Host } fails { std.os.Errno } {
     if msrs.nmsrs.to_u64() > kvm_bindings.x86_64.MSR_ENTRIES { fail std.os.Errno { code: vmm_sys.E2BIG } }
-    if Host.set_msrs(key(), v.fd.raw(), msrs)? != msrs.nmsrs { fail std.os.Errno { code: vmm_sys.EINVAL } }
+    Host.set_msrs(key(), v.fd.raw(), msrs)?
 }
 
 /// The local APIC's registers. It needs the in-kernel interrupt controllers.

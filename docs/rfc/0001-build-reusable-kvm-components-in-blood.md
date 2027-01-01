@@ -17,10 +17,12 @@ created: 2026-12-24
 - [Problem Statement](#problem-statement)
   - [Who benefits](#who-benefits)
 - [Proposed Solution](#proposed-solution)
+  - [The consumers, and what a drop-in means](#the-consumers-and-what-a-drop-in-means)
 - [Alternatives Considered](#alternatives-considered)
 - [Risks and Mitigations](#risks-and-mitigations)
 - [Success Criteria](#success-criteria)
   - [Review questions](#review-questions)
+- [Amendments](#amendments)
 - [References](#references)
 <!-- markdownlint-restore -->
 <!--toc:end-->
@@ -28,7 +30,7 @@ created: 2026-12-24
 <!--docz:summary:start-->
 ## Summary
 
-blood-vmm is a Blood implementation of [rust-vmm](https://github.com/rust-vmm): the low-level packages a virtual machine monitor is built from, and the `blood-vmm` library that composes them. We start on Linux x86_64 with host operations, KVM bindings, typed KVM calls and guest memory.
+blood-vmm is a Blood implementation of [rust-vmm](https://github.com/rust-vmm): the low-level packages a virtual machine monitor is built from. The packages are meant to serve the monitors rust-vmm serves, with Firecracker and Cloud Hypervisor as the two to measure against. A `blood-vmm` library composes the packages as a reference. We start on Linux x86_64 with host operations, KVM bindings, typed KVM calls and guest memory.
 
 Everything lives in this repository for now. Packages may move to their own repositories once they are stable.
 
@@ -48,6 +50,7 @@ The expensive mistake would be to build a loader, device model and management se
 ### Who benefits
 
 - A systems developer can create a VM without maintaining local copies of kernel constants.
+- A VMM author can build a monitor of Firecracker's shape or of Cloud Hypervisor's from the packages, and choose its own devices, interrupt model and memory layout.
 - A device author can work against checked guest addresses and simulated exits on a workstation without KVM.
 - A future runtime integrator can launch a small guest and observe a deterministic shutdown contract. Scheduling, credentials and orchestration remain outside this library.
 - Blood itself gains a concrete list of what a systems workload needs from its standard library.
@@ -72,7 +75,21 @@ Use one repository with a package for each rust-vmm component we need. Names are
 | event-manager | `event_manager` | Reactor and notifications |
 | vm-virtio | `virtio_bindings`, `virtio_queue`, `virtio_device` | VirtIO constants, queues and transport |
 
-The `blood-vmm` library composes these. A downstream application such as `blood-firecracker` would consume the library and is out of scope.
+### The consumers, and what a drop-in means
+
+rust-vmm has no composed library. Each monitor assembles the crates itself, because monitors differ at that level. Firecracker uses MMIO and legacy devices and no ACPI. Cloud Hypervisor uses PCI, ACPI and hotplug. The packages here have to serve both shapes.
+
+A package is a drop-in for its rust-vmm crate when a monitor of either shape can be written against it and is not forced off it by a missing capability. It does not mean the same names or signatures as the Rust crate. Blood's ownership rules give some packages a different surface. It does not mean this project ports either monitor.
+
+Three rules follow:
+
+- **No package requires the composition.** Whatever `machine` and the `blood-vmm` library do, a consumer can do from `kvm` and the other packages directly. At least one example proves it by booting a guest without them.
+- **The `blood-vmm` library is a reference composition.** It shows one machine shape. A consumer may use it, copy from it or ignore it.
+- **A decision that fits only one machine shape is recorded as a limit.** It gets an experiment before more is built on it. One vCPU and RAM fixed for the life of a machine are the two known today.
+
+Applications stay out of scope. A downstream monitor such as `blood-firecracker` lives outside this workspace.
+
+Some of what the two monitors use has no package in the table yet: vhost, ACPI tables, PCI and seccomp. Each is added to the table when its work is planned, not before.
 
 Keep Linux headers authoritative and study rust-vmm for boundaries and tests. Build a small example as the first consumer of each public API.
 
@@ -110,8 +127,9 @@ Deciding wrappers one at a time, in ADRs backed by experiments, keeps both the r
 | An upstream gap has no workaround | Dependent packages wait | Unknown | Block only dependent work. Report the gap upstream with the reproducer |
 | ABI drift | Incorrect kernel arguments | Unknown | Compare layouts and round trips on upgrades |
 | Lost stop request | Worker hangs | Unknown | Test entry races with an external watchdog |
+| A design decision fits one machine shape | A consumer cannot use the package | Known for one vCPU and fixed RAM | Keep a matrix of what each consumer needs from each package. Run the experiment before building on the decision |
 
-Defer ARM64, SMP, PCI, live migration, snapshots, vhost, production isolation claims and integration with a control plane. ARM64 needs separate register initialization, interrupts, boot conventions and native CI. Blood identifies itself as [early pre-alpha](https://blood-lang.org/). Never use untrusted tenants for these experiments.
+Defer ARM64, SMP, PCI, live migration, snapshots, vhost, production isolation claims and integration with a control plane. Deferring the work is not deferring the question: the experiments that show whether the ownership design allows more than one vCPU and RAM that grows run early, straight after the first Linux boot, because the packages are built on the answers. ARM64 needs separate register initialization, interrupts, boot conventions and native CI. Blood identifies itself as [early pre-alpha](https://blood-lang.org/). Never use untrusted tenants for these experiments.
 
 Before wider use, review host privileges, descriptor inheritance, input validation, resource limits, process confinement and the response to a guest that refuses to stop. An instruction completing under KVM proves functionality only.
 
@@ -128,6 +146,7 @@ The exploration succeeds when every package in scope is classified with evidence
 | Continue with a recorded wrapper | The wrapper passes the same tests as a pure implementation would, and its ADR names the upstream change and removal test |
 | Continue with a documented limitation | The affected optional capability fails with an explicit error and its gate stays open |
 | Allow managed execution | A busy guest can be interrupted and joined repeatedly without use after unmap or a lost stop request |
+| Serve both consumers | A matrix of what Firecracker and Cloud Hypervisor need from each package, with each gap marked as built, planned or a recorded limit. An example that boots a guest without `machine` |
 | Allow concurrent devices | A reviewed shared-memory contract, ordering evidence and queue stress results |
 | Pause affected work | Unexplained ABI mismatch, compiler miscompilation, silent memory corruption or unbounded shutdown |
 
@@ -141,6 +160,10 @@ A missing hardware runner leaves the hardware decision open. A simulation pass c
 - Is owning the next component worth its maintenance cost compared with using an existing VMM?
 
 <!--docz:criteria:end-->
+
+## Amendments
+
+- **2027-01-01.** Named Firecracker and Cloud Hypervisor as the consumers to measure against, said what a drop-in means, made the `blood-vmm` library a reference composition that no package requires, and moved the experiments for more than one vCPU and for growing RAM forward. Before this the RFC ended at the library and left applications out of scope without saying whom the packages serve. Raised in [issue 24](https://github.com/donaldgifford/blood-vmm/issues/24).
 
 <!--docz:references:start-->
 ## References

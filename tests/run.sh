@@ -76,7 +76,7 @@ readonly DEFECTS=(
   "supported CPUID leaf count unchecked|pkg/kvm/lib.blood|s/if cpuid.nent.to_u64() > kvm_bindings.x86_64.CPUID_ENTRIES { fail/if cpuid.nent.to_u64() > 100000 { fail/"
   "CPUID leaf count unchecked before the host call|pkg/kvm/vcpu.blood|s/if cpuid.nent.to_u64() > kvm_bindings.x86_64.CPUID_ENTRIES { fail/if cpuid.nent.to_u64() > 100000 { fail/"
   "register count unchecked before the host call|pkg/kvm/vcpu.blood|s/if msrs.nmsrs.to_u64() > kvm_bindings.x86_64.MSR_ENTRIES { fail/if msrs.nmsrs.to_u64() > 100000 { fail/"
-  "registers partly set are accepted|pkg/kvm/vcpu.blood|s/if Host.set_msrs(key(), v.fd.raw(), msrs)? != msrs.nmsrs { fail/if Host.set_msrs(key(), v.fd.raw(), msrs)? > msrs.nmsrs { fail/"
+  "the count of registers set is the count asked for|pkg/kvm/vcpu.blood|s/^    Host.set_msrs(key(), v.fd.raw(), msrs)?\$/    let _ = Host.set_msrs(key(), v.fd.raw(), msrs)?\n    msrs.nmsrs/"
   "kvm:CPUID never set|pkg/kvm/host.blood|s/let _ = Raw.ioctl_cpuid(vcpu, kvm_bindings.x86_64.KVM_SET_CPUID2, cpuid)?/let _ = cpuid.nent/"
   "kvm:registers never set|pkg/kvm/host.blood|s/Raw.ioctl_msrs(vcpu, kvm_bindings.x86_64.KVM_SET_MSRS, msrs)?.to_u32()/msrs.nmsrs/"
   "kvm:FPU never set|pkg/kvm/host.blood|s/let _ = Raw.ioctl_fpu(vcpu, kvm_bindings.x86_64.KVM_SET_FPU, fpu)?/let _ = fpu.fcw/"
