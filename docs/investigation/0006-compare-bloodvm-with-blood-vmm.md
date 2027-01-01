@@ -347,7 +347,7 @@ Decide against:
 - **Owners that do not borrow.** Nested `defer` orders the releases in one function. It does not stop a vCPU being moved out and outliving its VM.
 - **A signal handler for the kick.** ADR-0002's mask needs no handler, so it needs no C global and no handler-safe code. Revisit only if a fatal-signal path is wanted.
 
-Out of scope for now: PCI, snapshots, the jailer, seccomp, arm64 and macOS. They belong to Phase 6 or to no phase.
+Out of scope for now: PCI, snapshots, the jailer, seccomp, arm64 and macOS. They belong to Phase 6 or to no phase. Since then PCI has its own phase in IMPL-0002 and the rest moved to Phase 7.
 
 <!--docz:recommendation:end-->
 

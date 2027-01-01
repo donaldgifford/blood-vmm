@@ -89,7 +89,11 @@ Three rules follow:
 
 Applications stay out of scope. A downstream monitor such as `blood-firecracker` lives outside this workspace.
 
-Some of what the two monitors use has no package in the table yet: vhost, ACPI tables, PCI and seccomp. Each is added to the table when its work is planned, not before.
+Both monitors are full targets. The packages should let someone build a Blood monitor that does what Cloud Hypervisor does, in the way rust-vmm lets Cloud Hypervisor be built, and the same for Firecracker. Cloud Hypervisor is not only a check that the packages are not Firecracker-shaped.
+
+That brings into scope what Cloud Hypervisor's shape needs and Firecracker's does not: PCI and VirtIO over PCI, ACPI tables, MSI and interrupt routing, hotplug of vCPUs and RAM, vhost-user, and a boot through PVH. This list is from knowledge of the project and is confirmed or corrected by the capability matrix, which is built from the two monitors' source.
+
+None of these has a package in the table yet, and neither does seccomp, which both monitors use. Each gets a row when its design is written. The order of work does not change: one vCPU on x86_64 booting Linux comes first.
 
 Keep Linux headers authoritative and study rust-vmm for boundaries and tests. Build a small example as the first consumer of each public API.
 
@@ -129,7 +133,7 @@ Deciding wrappers one at a time, in ADRs backed by experiments, keeps both the r
 | Lost stop request | Worker hangs | Unknown | Test entry races with an external watchdog |
 | A design decision fits one machine shape | A consumer cannot use the package | Known for one vCPU and fixed RAM | Keep a matrix of what each consumer needs from each package. Run the experiment before building on the decision |
 
-Defer ARM64, SMP, PCI, live migration, snapshots, vhost, production isolation claims and integration with a control plane. Deferring the work is not deferring the question: the experiments that show whether the ownership design allows more than one vCPU and RAM that grows run early, straight after the first Linux boot, because the packages are built on the answers. ARM64 needs separate register initialization, interrupts, boot conventions and native CI. Blood identifies itself as [early pre-alpha](https://blood-lang.org/). Never use untrusted tenants for these experiments.
+Defer ARM64, live migration, snapshots, production isolation claims and integration with a control plane. SMP, PCI, ACPI and vhost-user are planned, after the first Linux boot, because both target monitors cannot be built without them. Deferring the work is not deferring the question: the experiments that show whether the ownership design allows more than one vCPU and RAM that grows run early, straight after the first Linux boot, because the packages are built on the answers. ARM64 needs separate register initialization, interrupts, boot conventions and native CI. Blood identifies itself as [early pre-alpha](https://blood-lang.org/). Never use untrusted tenants for these experiments.
 
 Before wider use, review host privileges, descriptor inheritance, input validation, resource limits, process confinement and the response to a guest that refuses to stop. An instruction completing under KVM proves functionality only.
 
@@ -146,7 +150,7 @@ The exploration succeeds when every package in scope is classified with evidence
 | Continue with a recorded wrapper | The wrapper passes the same tests as a pure implementation would, and its ADR names the upstream change and removal test |
 | Continue with a documented limitation | The affected optional capability fails with an explicit error and its gate stays open |
 | Allow managed execution | A busy guest can be interrupted and joined repeatedly without use after unmap or a lost stop request |
-| Serve both consumers | A matrix of what Firecracker and Cloud Hypervisor need from each package, with each gap marked as built, planned or a recorded limit. An example that boots a guest without `machine` |
+| Serve both consumers | A matrix of what Firecracker and Cloud Hypervisor need from each package, with each gap marked as built, planned or a recorded limit. An example that boots a guest without `machine`. A guest that boots in each monitor's shape from the packages: MMIO devices and the Linux boot protocol, and PCI, ACPI and PVH |
 | Allow concurrent devices | A reviewed shared-memory contract, ordering evidence and queue stress results |
 | Pause affected work | Unexplained ABI mismatch, compiler miscompilation, silent memory corruption or unbounded shutdown |
 
@@ -164,6 +168,7 @@ A missing hardware runner leaves the hardware decision open. A simulation pass c
 ## Amendments
 
 - **2027-01-01.** Named Firecracker and Cloud Hypervisor as the consumers to measure against, said what a drop-in means, made the `blood-vmm` library a reference composition that no package requires, and moved the experiments for more than one vCPU and for growing RAM forward. Before this the RFC ended at the library and left applications out of scope without saying whom the packages serve. Raised in [issue 24](https://github.com/donaldgifford/blood-vmm/issues/24).
+- **2027-01-01, second.** Made Cloud Hypervisor a full target at the package level, where the first amendment left open whether it was a target or a check on the design. PCI, ACPI tables, interrupt routing, hotplug, vhost-user and a PVH boot become planned work. Decided by the owner in [issue 24](https://github.com/donaldgifford/blood-vmm/issues/24).
 
 <!--docz:references:start-->
 ## References
