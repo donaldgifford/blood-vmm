@@ -87,4 +87,5 @@ this project adheres to [Semantic Versioning](https://semver.org/).
 - Move the toolchain to Blood 0.0.29
 - *(tests)* Plant defects in parallel against the tests that reach them
 - *(blood)* Move the toolchain to Blood 0.0.30
+- *(renovate)* Track the Blood toolchain pin
 
