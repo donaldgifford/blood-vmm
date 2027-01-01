@@ -100,7 +100,7 @@ teardown=ok
 
 ## Not covered
 
-The first three are tasks in Phase 3 of [IMPL-0002](../impl/0002-delivery-roadmap.md), and the clock is named in Phase 6.
+The first three are tasks in Phase 3 of [IMPL-0002](../impl/0002-delivery-roadmap.md), and the clock is named in Phase 7.
 
 - **Interrupts are counted, not delivered.** `machine` has no interrupt controller yet, so the guest polls. Nothing injects an interrupt into a vCPU.
 - **A reset is counted, not acted on.** The example's `Trigger` layer does not stop the vCPU.

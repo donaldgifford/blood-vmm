@@ -36,9 +36,12 @@ created: 2026-12-24
   - [Phase 5: blood-vmm library](#phase-5-blood-vmm-library)
     - [Tasks](#tasks-5)
     - [Success Criteria](#success-criteria-5)
-  - [Phase 6: Expansion](#phase-6-expansion)
+  - [Phase 6: Cloud Hypervisor's machine shape](#phase-6-cloud-hypervisors-machine-shape)
     - [Tasks](#tasks-6)
     - [Success Criteria](#success-criteria-6)
+  - [Phase 7: Expansion](#phase-7-expansion)
+    - [Tasks](#tasks-7)
+    - [Success Criteria](#success-criteria-7)
 - [File Changes](#file-changes)
 - [Testing Plan](#testing-plan)
 - [Dependencies](#dependencies)
@@ -65,7 +68,7 @@ Order the work from the first experiment to the `blood-vmm` library. Deliver ind
 ### In Scope
 
 - The order and merge checks for the Phase 0 experiments in [IMPL-0001](../impl/0001-phase-0-feasibility-experiments.md).
-- Phases 1–6, from the core packages to the composed library and later extensions.
+- Phases 1–7, from the core packages to the composed library and later extensions.
 - Parallel tracks for more than one contributor.
 - The integration contracts for booting Linux and for VirtIO.
 
@@ -83,7 +86,7 @@ Order the work from the first experiment to the `blood-vmm` library. Deliver ind
 
 ## Implementation Phases
 
-Phases are numbered 0–6. Phase 0 is the feasibility work that IMPL-0001 specifies. A package enters a later phase once [INV-0005](../investigation/0005-classify-each-package-as-pure-blood-or-wrapped.md) classifies it. A package may get its own design and implementation plan at that point, or several pure Blood packages may share one. Check a task only when evidence is available.
+Phases are numbered 0–7. Phase 0 is the feasibility work that IMPL-0001 specifies. A package enters a later phase once [INV-0005](../investigation/0005-classify-each-package-as-pure-blood-or-wrapped.md) classifies it. A package may get its own design and implementation plan at that point, or several pure Blood packages may share one. Check a task only when evidence is available.
 
 ---
 
@@ -199,9 +202,11 @@ Start with a fixed x86 boot protocol and one known kernel build. Agree on RAM ra
 - [ ] End the session when the guest asks for a reset. The `I8042` in `vm_superio` raises a reset line that nothing acts on yet.
 - [ ] Feed the serial port from another thread while the guest runs. PKG-07 fed it before the run only.
 - [x] Write a tiny init that prints a unique marker and powers off. `spikes/p14/init.c` prints it and asks for a restart, which the keyboard controller turns into a reset.
-- [ ] After the first Blood boot, spike more than one vCPU. [ADR-0003](../adr/0003-serve-each-vcpu-from-one-call-that-a-control-value-steers.md) leaves it undecided because a worker thread cannot borrow the VM. Moved forward from Phase 6 by [issue 24](https://github.com/donaldgifford/blood-vmm/issues/24).
+- [ ] After the first Blood boot, spike more than one vCPU. [ADR-0003](../adr/0003-serve-each-vcpu-from-one-call-that-a-control-value-steers.md) leaves it undecided because a worker thread cannot borrow the VM. Moved forward from the last phase by [issue 24](https://github.com/donaldgifford/blood-vmm/issues/24).
 - [ ] After the first Blood boot, spike RAM that grows and RAM backed by a memfd or a file. [ADR-0001](../adr/0001-tie-guest-ram-to-kvm-slots-with-borrowed-pins-inside-a-machine.md) proved slot changes inside reserved RAM only, and `vm_memory` makes anonymous mappings only.
-- [ ] Write the matrix of what Firecracker and Cloud Hypervisor need from each package, with each gap marked built, planned or a recorded limit.
+- [ ] Write the matrix of what Firecracker and Cloud Hypervisor need from each package, with each gap marked built, planned or a recorded limit. Build it from the two monitors' source and record it as an investigation. Both are full targets: [RFC-0001](../rfc/0001-build-reusable-kvm-components-in-blood.md).
+- [ ] Keep the x86_64 setup neutral about how the kernel is entered. The Linux 64-bit boot protocol comes first. PVH, which Cloud Hypervisor uses, must be able to sit beside it.
+- [ ] After the first Blood boot, build the PVH start structure in `linux_loader` and boot the pinned kernel through it. The loader finds the entry point and nothing enters a kernel through it yet.
 - [ ] Read a bzImage in `linux_loader`, for this host's kernel.
 
 <!--docz:tasks:end-->
@@ -272,15 +277,44 @@ Compose the machine, loader and selected devices behind one public API, as a ref
 ---
 
 <!--docz:phase:start-->
-### Phase 6: Expansion
+### Phase 6: Cloud Hypervisor's machine shape
+
+Add what a monitor of Cloud Hypervisor's shape needs and Firecracker's does not. RFC-0001 makes both full targets. The list below is from knowledge of the project. The matrix from Phase 3 confirms or corrects it before any of it is designed.
+
+Each item starts with a design that adds its package to the map in DESIGN-0002, and a spike where Blood's ownership rules are in question.
+
+<!--docz:tasks:start-->
+#### Tasks
+
+- [ ] Act on the two spikes from Phase 3: more than one vCPU, and hotplug of vCPUs and of RAM that was not reserved. Amend ADR-0001 and ADR-0003 with what they show.
+- [ ] Add interrupt routing and MSI to `kvm`.
+- [ ] Design and build PCI: configuration space, a bus, and VirtIO over PCI.
+- [ ] Design and build ACPI tables.
+- [ ] Design and build vhost-user, on RAM backed by a memfd.
+- [ ] Boot the pinned kernel in this shape from an example: PVH, PCI and ACPI, with more than one vCPU.
+
+<!--docz:tasks:end-->
+
+<!--docz:criteria:start-->
+#### Success Criteria
+
+- The example boots to the userspace marker using packages only.
+- It shares no code with the Firecracker-shaped example outside `pkg/`.
+
+<!--docz:criteria:end-->
+<!--docz:phase:end-->
+
+---
+
+<!--docz:phase:start-->
+### Phase 7: Expansion
 
 <!--docz:tasks:start-->
 #### Tasks
 
 - [ ] Evaluate ARM64, snapshots, vhost and process confinement, each on its own. ARM64 includes the PL031 clock, the one vm-superio device that `vm_superio` leaves out, an FDT and a PE image loader, and it splits the `kvm` host service, which carries x86_64 types today. The SMP experiment moved to Phase 3.
 - [ ] For snapshots, add the XSAVE requests and the `GET` requests for CPUID, MSRs and FPU to `kvm`, and raise the MSR table above 16 entries. `KVM_SET_FPU` is good for a boot only: [PKG-09](../evidence/pkg-09.md).
-- [ ] Build the PVH start structure in `linux_loader`. It finds the entry point and nothing enters a kernel through it.
-- [ ] Decide packages for vhost, ACPI tables, PCI and seccomp, which the two consumers use and the package map lacks.
+- [ ] Decide a package for seccomp, which both consumers use and the package map lacks.
 - [ ] Cut what a new `kvm` request costs. Each touches the host service, a raw declaration, the live layer and the fake layer.
 
 <!--docz:tasks:end-->
