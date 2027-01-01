@@ -81,9 +81,9 @@ How to use it:
 
 | Component | Version / Value |
 | --- | --- |
-| Blood | 0.0.29 (60aab0c7, store vintage 0a10e4f8). First run on 0.0.21 (ecd70744) |
+| Blood | 0.0.30 (b47e811c, store vintage 0a10e4f8). First run on 0.0.21 (ecd70744) |
 | Host | Linux 6.18.68 x86_64 |
-| Tracker state as of | 2026-12-31, P00 to P08, P04b and P11 to P14 rerun on 0.0.29 with no change in result |
+| Tracker state as of | 2027-01-01, P00 to P08, P04b and P11 to P14 rerun on 0.0.30 with no change in result |
 
 Statuses apply to this compiler. A new compiler means a new pass over the table.
 

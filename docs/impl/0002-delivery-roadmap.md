@@ -191,7 +191,7 @@ Start with a fixed x86 boot protocol and one known kernel build. Agree on RAM ra
 - [x] Freeze the memory map. It is the table in `spikes/p14/README.md`, and P14 boots with it.
 - [x] Build `linux_loader` with its own example. [PKG-10](../evidence/pkg-10.md).
 - [x] Add to `kvm_bindings` and `kvm` the nine requests P14 needed that they lack: the interrupt controller and timer, CPUID, MSRs, the local APIC, the FPU and an interrupt line. [PKG-09](../evidence/pkg-09.md).
-- [ ] Before the long mode work, make the package gate faster ([issue 27](https://github.com/donaldgifford/blood-vmm/issues/27)) and move to Blood 0.0.30 ([issue 26](https://github.com/donaldgifford/blood-vmm/issues/26)), in that order.
+- [x] Before the long mode work, make the package gate faster ([issue 27](https://github.com/donaldgifford/blood-vmm/issues/27)) and move to Blood 0.0.30 ([issue 26](https://github.com/donaldgifford/blood-vmm/issues/26)), in that order. The gate went from 1,311 to about 350 seconds.
 - [ ] Copy the pieces of a `linux_loader` plan, the command line, the boot parameters and an initial RAM disk into guest memory from the boot example. A helper for it may live in a package. Nothing is forced through `machine`.
 - [ ] Extend the x86_64 setup module in `machine` for CPU mode, CPUID, interrupts and timers, as functions that take a `kvm.Vcpu` and do not need the `Machine` layer. [DESIGN-0002](../design/0002-repository-layout-and-package-boundaries.md) has the rule.
 - [ ] Boot the pinned kernel from an example that does not use `machine`, and run it in the gate. It proves the rule.

@@ -1,6 +1,6 @@
 # P07 • First real guest
 
-Run `./run.sh`. It needs `blood` 0.0.29, a C compiler, the Linux UAPI headers
+Run `./run.sh`. It needs `blood` 0.0.30, a C compiler, the Linux UAPI headers
 and read-write access to `/dev/kvm`. Without KVM it reports BLOCKED.
 
 `reference.c` and the Blood program in

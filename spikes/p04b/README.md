@@ -1,6 +1,6 @@
 # P04b • Ownership across packages
 
-Run `./run.sh`. It needs `blood` 0.0.29 and `jq`. It makes no system calls.
+Run `./run.sh`. It needs `blood` 0.0.30 and `jq`. It makes no system calls.
 
 P04 ended with the VM owning its RAM, because a lease held apart from its VM
 could be misused. This spike asks whether Blood's borrowing can keep the
