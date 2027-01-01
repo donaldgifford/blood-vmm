@@ -86,4 +86,5 @@ this project adheres to [Semantic Versioning](https://semver.org/).
 - *(mise)* Bump docz to 2.10.0
 - Move the toolchain to Blood 0.0.29
 - *(tests)* Plant defects in parallel against the tests that reach them
+- *(blood)* Move the toolchain to Blood 0.0.30
 
