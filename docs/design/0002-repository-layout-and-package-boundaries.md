@@ -143,9 +143,15 @@ blood-vmm/
 | virtio_bindings | None | Generated Blood declarations |
 | virtio_queue | virtio_bindings, vm_memory | Untrusted descriptor checks |
 | virtio_device | virtio_queue, virtio_bindings, event_manager, vm_memory | No KVM handles |
-| blood_vmm | machine and selected providers | Composes a VM behind a public library API |
+| blood_vmm | machine and selected providers | A reference composition of one machine shape behind a public library API. No package requires it |
 
-An example under `examples/` may use any package. No lower-level package imports the composition library. A downstream application such as `blood-firecracker` consumes `blood-vmm` and lives outside this workspace.
+An example under `examples/` may use any package. No lower-level package imports the composition library. A downstream application such as `blood-firecracker` lives outside this workspace.
+
+**`machine` and `blood_vmm` are optional.** [RFC-0001](../rfc/0001-build-reusable-kvm-components-in-blood.md) requires that a consumer can do from `kvm` and the other packages whatever these two do, because Firecracker and Cloud Hypervisor compose their machines differently. So:
+
+- Architecture setup in `machine` is written as functions that take a `kvm.Vcpu`, and bytes to write where they need guest memory. None of them needs the `Machine` layer. `machine.arch.x86_64.apply` is the pattern.
+- A step that only a `Machine` could do is a defect in the package below it.
+- One example boots a guest without `machine`, and the gate runs it.
 
 `vm_memory` owns guest RAM and `kvm` borrows it through a pin, as [ADR-0001](../adr/0001-tie-guest-ram-to-kvm-slots-with-borrowed-pins-inside-a-machine.md) decided. The pin names the `vmm_sys` mapping type, so `kvm` and `vm_memory` do not depend on each other. [P04b](../evidence/p04b.md) has the evidence and DESIGN-0001 has the detail. Never export an unchecked safe-looking operation to preserve a directory boundary.
 
