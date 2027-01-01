@@ -95,8 +95,8 @@ priv service Rig {
     fn boot(hypervisor: bool) -> Booted fails { std.os.Errno };
     /// What the interrupt requests answer on a VM with no controllers.
     fn bare() -> Bare fails { std.os.Errno };
-    /// What a vCPU answers to more entries than a structure holds, and to
-    /// a register the host will not set.
+    /// What a vCPU answers to more entries than a structure holds, and how
+    /// many registers it sets when the host will not set the second.
     fn limits() -> Limits fails { std.os.Errno };
 }
 
@@ -127,7 +127,7 @@ priv struct Booted { leaves: u32, lint1_before: u8, lint1_after: u8, pit_again: 
 priv struct Bare { lapic: i32, line: i32, pit: i32 }
 
 @derive(Copy)
-priv struct Limits { cpuid: i32, msrs: i32, refused: i32 }
+priv struct Limits { cpuid: i32, msrs: i32, set: i32 }
 
 // Reports what a boot set, one byte to port 0xe9 each: bits 31 to 24 of
 // ecx from CPUID leaf 1, the low byte of the SYSENTER_CS register, the
@@ -191,7 +191,8 @@ priv fn one_msr(index: u32, data: u64) -> kvm_bindings.x86_64.Msrs {
 priv fn boot_vcpu(b: Board, k: Kvm, mut v: Vcpu, hypervisor: bool, pit_again: i32) -> Booted needs { Host, vmm_sys.Os } fails { std.os.Errno } {
     let cpuid = cpuid_for(k, hypervisor)?
     v.set_cpuid2(cpuid)?
-    v.set_msrs(one_msr(MSR_SYSENTER_CS, 0x5A))?
+    // A boot needs every register set, so a short count is its failure.
+    if v.set_msrs(one_msr(MSR_SYSENTER_CS, 0x5A))? != 1 { fail std.os.Errno { code: vmm_sys.EINVAL } }
     let lapic = v.lapic()?
     let lint1_before = lapic.regs[LINT1_MODE]
     lapic.regs[LINT1_MODE] = (lint1_before & 0xF8) | MODE_NMI
@@ -243,15 +244,15 @@ priv fn limits_on(b: Board, k: Kvm) -> Limits needs { Host, vmm_sys.Os } fails {
     let cpuid = try { v.set_cpuid2(wide)?; 0 } catch { std.os.Errno { code } => code }
     let many = kvm_bindings.x86_64.Msrs.zero()
     many.nmsrs = 17
-    let msrs = try { v.set_msrs(many)?; 0 } catch { std.os.Errno { code } => code }
+    let msrs = try { let _ = v.set_msrs(many)?; 0 } catch { std.os.Errno { code } => code }
     // One register every host sets, then one no host has.
     let two = one_msr(MSR_SYSENTER_CS, 1)
     two.entries[1] = kvm_bindings.x86_64.MsrEntry { index: 0x12345678, reserved: 0, data: 1 }
     two.nmsrs = 2
-    let refused = try { v.set_msrs(two)?; 0 } catch { std.os.Errno { code } => code }
+    let set = try { v.set_msrs(two)?.to_i32() } catch { std.os.Errno { code } => -code }
     let closed = v.close()
     if closed != 0 { fail std.os.Errno { code: closed } }
-    Limits { cpuid, msrs, refused }
+    Limits { cpuid, msrs, set }
 }
 
 /// Gives `reply` its full size of `answer` bytes.
@@ -486,7 +487,7 @@ test "fake: a pulse lowers the line even when raising it failed" {
     }
 }
 
-test "fake: registers the host did not all set are a failure" {
+test "fake: a count below the registers asked for reaches the caller" {
     provide { vmm_sys.Ledger.Memory } {
         provide { vmm_sys.Os.Fake, Host.Fake } {
             vmm_sys.Audit.fail_at(AT_MSRS_SHORT, 1, 1)
@@ -513,6 +514,7 @@ test "fake: too many entries never reach the host" {
             assert got.cpuid == vmm_sys.E2BIG && got.msrs == vmm_sys.E2BIG
             let trace = vmm_sys.Audit.trace()
             assert !trace.contains("cpuid:") && trace.contains("msrs:2") && !trace.contains("msrs:17")
+            assert got.set == 2
             assert clean()
         }
     }
@@ -745,10 +747,11 @@ test "kvm: with no interrupt controllers the timer, the line and the local APIC 
 }
 
 @tag("kvm")
-test "kvm: too many entries are refused, and so is a register the host will not set" {
+test "kvm: too many entries are refused, and the count stops at a register the host will not set" {
     provide { vmm_sys.Os.Live, Host.Live } {
         let got = provide { Rig.Up(code_out()) } { Rig.limits()? }
         assert got.cpuid == vmm_sys.E2BIG && got.msrs == vmm_sys.E2BIG
-        assert got.refused == vmm_sys.EINVAL
+        // The first register was set and the second was not.
+        assert got.set == 1
     }
 }

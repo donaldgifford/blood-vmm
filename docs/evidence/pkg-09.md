@@ -78,12 +78,12 @@ On this host, `KVM_SET_FPU` on a vCPU whose guest has not yet touched the FPU di
 
 - **The fake host** records each request, and the tests check the order of a whole boot setup. A failure injected at each of twelve points leaves no descriptor, mapping or slot behind.
 - **A pulse lowers the line even when raising it failed.**
-- **`set_msrs` is all or nothing.** The kernel reports how many registers it set. Fewer than asked is a failure, on the fake host and, with a register no host has, on KVM.
+- **`set_msrs` returns how many registers the kernel set.** A count below the number asked for is the index of the register that was refused, on the fake host and, with a register no host has, on KVM. As first built it failed with `EINVAL` on a short count. It was changed on 2027-01-01 to return the count, as kvm-ioctls does, so that a caller can name the register: [issue 24](https://github.com/donaldgifford/blood-vmm/issues/24).
 - **The C oracle** in `tests/conformance/kvm_abi` now compares the fourteen new constants and the sizes and alignments of the eight new structures, and passes each structure between C and Blood. For the two tables it writes and reads the last entry.
 
 ## Planted defects
 
-Fifteen, each caught: controllers or timer never created, a line never raised or raised one place off, a pulse that leaves the line high or skips lowering it, the kernel not told how many leaves fit, three unchecked counts, a partial register set accepted, and CPUID, registers, FPU and local APIC never sent. The gate now plants 134 defects in all.
+Fifteen, each caught: controllers or timer never created, a line never raised or raised one place off, a pulse that leaves the line high or skips lowering it, the kernel not told how many leaves fit, three unchecked counts, the count of registers set lost, and CPUID, registers, FPU and local APIC never sent. The gate now plants 134 defects in all.
 
 ## Not covered
 
