@@ -29,3 +29,23 @@ pub fn Sregs.zero() -> Sregs {
 pub fn Run.zero() -> Run {
     Run { request_interrupt_window: 0, immediate_exit: 0, padding1: [0; 6], exit_reason: 0, ready_for_interrupt_injection: 0, if_flag: 0, flags: 0, cr8: 0, apic_base: 0, exit: Exit { padding: [0; 256] }, kvm_valid_regs: 0, kvm_dirty_regs: 0, sync: [0; 2048] }
 }
+
+pub fn CpuidEntry.zero() -> CpuidEntry {
+    CpuidEntry { function: 0, index: 0, flags: 0, eax: 0, ebx: 0, ecx: 0, edx: 0, padding: [0; 3] }
+}
+
+/// No leaves.
+pub fn Cpuid.zero() -> Cpuid { Cpuid { nent: 0, padding: 0, entries: [CpuidEntry.zero(); 256] } }
+
+pub fn MsrEntry.zero() -> MsrEntry { MsrEntry { index: 0, reserved: 0, data: 0 } }
+
+/// No registers.
+pub fn Msrs.zero() -> Msrs { Msrs { nmsrs: 0, pad: 0, entries: [MsrEntry.zero(); 16] } }
+
+pub fn Fpu.zero() -> Fpu {
+    Fpu { fpr: [0; 128], fcw: 0, fsw: 0, ftwx: 0, pad1: 0, last_opcode: 0, last_ip: 0, last_dp: 0, xmm: [0; 256], mxcsr: 0, pad2: 0 }
+}
+
+pub fn LapicState.zero() -> LapicState { LapicState { regs: [0; 1024] } }
+
+pub fn PitConfig.zero() -> PitConfig { PitConfig { flags: 0, pad: [0; 15] } }

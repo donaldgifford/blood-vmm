@@ -190,7 +190,7 @@ Start with a fixed x86 boot protocol and one known kernel build. Agree on RAM ra
 - [x] Generate `kvm_bindings` before it grows. [PKG-08](../evidence/pkg-08.md).
 - [x] Freeze the memory map. It is the table in `spikes/p14/README.md`, and P14 boots with it.
 - [ ] Build `linux_loader` with its own example.
-- [ ] Add to `kvm_bindings` and `kvm` the nine requests P14 needed that they lack: the interrupt controller and timer, CPUID, MSRs, the local APIC, the FPU and an interrupt line.
+- [x] Add to `kvm_bindings` and `kvm` the nine requests P14 needed that they lack: the interrupt controller and timer, CPUID, MSRs, the local APIC, the FPU and an interrupt line. [PKG-09](../evidence/pkg-09.md).
 - [ ] Extend the x86_64 setup module in `machine` for CPU mode, CPUID, interrupts and timers.
 - [ ] Deliver a device's interrupt to the guest. `vm_superio`'s serial port raises its line through `Trigger` and nothing injects it yet: [PKG-07](../evidence/pkg-07.md).
 - [ ] End the session when the guest asks for a reset. The `I8042` in `vm_superio` raises a reset line that nothing acts on yet.

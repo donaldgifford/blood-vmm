@@ -27,6 +27,7 @@ this project adheres to [Semantic Versioning](https://semver.org/).
 - *(pkg)* Add vm_superio with a serial port and a reset controller
 - *(tools)* Generate kvm_bindings from the kernel headers
 - *(spikes)* Add P14 to boot the pinned Linux kernel from C
+- *(kvm)* Add the requests a Linux boot needs
 
 ### Bug Fixes
 
@@ -66,6 +67,7 @@ this project adheres to [Semantic Versioning](https://semver.org/).
 - Record the bindings generator and the Phase 3 kernel choice
 - Record P14 and the three Phase 3 tasks it completes
 - Bring INV-0006 up to date with PKG-08 and P14
+- Record the boot requests in PKG-09
 
 ### Performance
 

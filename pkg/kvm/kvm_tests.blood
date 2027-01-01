@@ -9,6 +9,11 @@ namespace kvm
 priv const RAM_GPA: u64 = 0x1000
 priv const RAM_LEN: u64 = 0x2000
 priv const TSS_ADDR: u64 = 0xFFFBD000
+priv const IDENTITY_ADDR: u64 = 0xFFFBC000
+priv const MSR_SYSENTER_CS: u32 = 0x174
+/// The byte of the local APIC's LINT1 entry that holds its delivery mode.
+priv const LINT1_MODE: u64 = 0x361
+priv const MODE_NMI: u8 = 0x04
 
 /// A VM and its slots. The slots borrow RAM this struct does not hold.
 priv linear struct Board { vm: Vm, pins: Vec<Pin> }
@@ -86,6 +91,13 @@ priv service Rig {
     fn spin(sig: StopSignal, tid: std.sync.Atomic<i32>, entered: std.sync.Atomic<u8>, stop: std.sync.Atomic<u8>) -> bool fails { std.os.Errno };
     fn extension(cap: u64) -> i32 fails { std.os.Errno };
     fn run_len() -> u64 fails { std.os.Errno };
+    /// Sets a new vCPU up as a boot does and runs `code_report`.
+    fn boot(hypervisor: bool) -> Booted fails { std.os.Errno };
+    /// What the interrupt requests answer on a VM with no controllers.
+    fn bare() -> Bare fails { std.os.Errno };
+    /// What a vCPU answers to more entries than a structure holds, and to
+    /// a register the host will not set.
+    fn limits() -> Limits fails { std.os.Errno };
 }
 
 priv layer Rig.Up(code: Vec<u8>): Rig needs { Host, vmm_sys.Os } fails { std.os.Errno, WrongApi } {
@@ -102,6 +114,144 @@ priv layer Rig.Up(code: Vec<u8>): Rig needs { Host, vmm_sys.Os } fails { std.os.
     }
     fn extension(cap: u64) -> i32 fails { std.os.Errno } { k.extension(cap)? }
     fn run_len() -> u64 fails { std.os.Errno } { k.run_len()? }
+    fn boot(hypervisor: bool) -> Booted fails { std.os.Errno } { booted_on(board, k, hypervisor)? }
+    fn bare() -> Bare fails { std.os.Errno } { bare_on(board, k)? }
+    fn limits() -> Limits fails { std.os.Errno } { limits_on(board, k)? }
+}
+
+/// What a vCPU set up for a boot showed. `seen` is the byte of each write
+/// to port 0xe9, or -1 for any other exit.
+priv struct Booted { leaves: u32, lint1_before: u8, lint1_after: u8, pit_again: i32, seen: Vec<i32> }
+
+@derive(Copy)
+priv struct Bare { lapic: i32, line: i32, pit: i32 }
+
+@derive(Copy)
+priv struct Limits { cpuid: i32, msrs: i32, refused: i32 }
+
+// Reports what a boot set, one byte to port 0xe9 each: bits 31 to 24 of
+// ecx from CPUID leaf 1, the low byte of the SYSENTER_CS register, the
+// high byte of the FPU control word, and then, for ever, the interrupt
+// controller's pending requests.
+//
+// It loads a value onto the FPU stack first. On this host, a control word
+// set before the guest has used the FPU does not reach the guest: the
+// kernel keeps treating the FPU as untouched and gives it the default.
+//   fld1
+//   mov eax, 1; cpuid; mov eax, ecx; shr eax, 24; out 0xe9, al
+//   mov ecx, 0x174; rdmsr; out 0xe9, al
+//   fnstcw [0x1800]; mov al, [0x1801]; out 0xe9, al
+//   again: mov al, 0x0a; out 0x20, al; in al, 0x20; out 0xe9, al; jmp again
+priv fn code_report() -> Vec<u8> {
+    [0xD9, 0xE8,
+     0x66, 0xB8, 0x01, 0x00, 0x00, 0x00, 0x0F, 0xA2, 0x66, 0x89, 0xC8, 0x66, 0xC1, 0xE8, 0x18, 0xE6, 0xE9,
+     0x66, 0xB9, 0x74, 0x01, 0x00, 0x00, 0x0F, 0x32, 0xE6, 0xE9,
+     0xD9, 0x3E, 0x00, 0x18, 0xA0, 0x01, 0x18, 0xE6, 0xE9,
+     0xB0, 0x0A, 0xE6, 0x20, 0xE4, 0x20, 0xE6, 0xE9, 0xEB, 0xF6]
+}
+
+priv fn byte_of(e: Event) -> i32 {
+    match e {
+        .IoOut { port, data, .. } => {
+            let one: [u8; 1] = [0; 1]
+            if port == 0xE9 && data.read(0, mut one[0..1]) { one[0].to_i32() } else { -1 }
+        }
+        _ => -1
+    }
+}
+
+/// Runs to the next exit and adds its byte to `seen`.
+priv fn step(mut v: Vcpu, mut seen: Vec<i32>) needs { Host, vmm_sys.Os } {
+    let events = drive(mut v, 1, 0)
+    seen.push(if events.len() == 1 { byte_of(events[0]) } else { -1 })
+}
+
+/// The supported CPUID with the hypervisor bit of leaf 1 forced on or off.
+priv fn cpuid_for(k: Kvm, hypervisor: bool) -> kvm_bindings.x86_64.Cpuid needs { Host } fails { std.os.Errno } {
+    let cpuid = k.supported_cpuid()?
+    for i in 0..cpuid.nent.to_u64() {
+        if cpuid.entries[i].function == 1 {
+            let rest = cpuid.entries[i].ecx & 0x7FFFFFFF
+            cpuid.entries[i].ecx = if hypervisor { rest | 0x80000000 } else { rest }
+        }
+    }
+    cpuid
+}
+
+priv fn one_msr(index: u32, data: u64) -> kvm_bindings.x86_64.Msrs {
+    let msrs = kvm_bindings.x86_64.Msrs.zero()
+    msrs.entries[0] = kvm_bindings.x86_64.MsrEntry { index, reserved: 0, data }
+    msrs.nmsrs = 1
+    msrs
+}
+
+/// The vCPU's part of a boot, then the guest. Three bytes of report, with
+/// the FPU set after the first, the pending requests, a pulse on line 4, the requests again, line 3 held
+/// high, and the requests a last time.
+priv fn boot_vcpu(b: Board, k: Kvm, mut v: Vcpu, hypervisor: bool, pit_again: i32) -> Booted needs { Host, vmm_sys.Os } fails { std.os.Errno } {
+    let cpuid = cpuid_for(k, hypervisor)?
+    v.set_cpuid2(cpuid)?
+    v.set_msrs(one_msr(MSR_SYSENTER_CS, 0x5A))?
+    let lapic = v.lapic()?
+    let lint1_before = lapic.regs[LINT1_MODE]
+    lapic.regs[LINT1_MODE] = (lint1_before & 0xF8) | MODE_NMI
+    v.set_lapic(lapic)?
+    let lint1_after = v.lapic()?.regs[LINT1_MODE]
+    let seen: Vec<i32> = []
+    step(mut v, mut seen)
+    // After the first exit, so that the guest has used the FPU.
+    let fpu = kvm_bindings.x86_64.Fpu.zero()
+    fpu.fcw = 0x027F
+    fpu.mxcsr = 0x1F80
+    v.set_fpu(fpu)?
+    for _ in 0..3u64 { step(mut v, mut seen) }
+    b.vm.pulse_irq_line(4)?
+    step(mut v, mut seen)
+    b.vm.set_irq_line(3, true)?
+    step(mut v, mut seen)
+    Booted { leaves: cpuid.nent, lint1_before, lint1_after, pit_again, seen }
+}
+
+priv fn booted_on(b: Board, k: Kvm, hypervisor: bool) -> Booted needs { Host, vmm_sys.Os } fails { std.os.Errno } {
+    b.vm.set_identity_map_addr(IDENTITY_ADDR)?
+    b.vm.create_irq_chip()?
+    b.vm.create_pit2(kvm_bindings.x86_64.KVM_PIT_SPEAKER_DUMMY)?
+    let pit_again = try { b.vm.create_pit2(0)?; 0 } catch { std.os.Errno { code } => code }
+    let v = vcpu_new(b, k)?
+    let out = try { boot_vcpu(b, k, mut v, hypervisor, pit_again)? } catch {
+        std.os.Errno { code } => { let _ = v.close(); fail std.os.Errno { code } }
+    }
+    let closed = v.close()
+    if closed != 0 { fail std.os.Errno { code: closed } }
+    out
+}
+
+priv fn bare_on(b: Board, k: Kvm) -> Bare needs { Host, vmm_sys.Os } fails { std.os.Errno } {
+    let pit = try { b.vm.create_pit2(0)?; 0 } catch { std.os.Errno { code } => code }
+    let line = try { b.vm.set_irq_line(4, true)?; 0 } catch { std.os.Errno { code } => code }
+    let v = vcpu_new(b, k)?
+    let lapic = try { let _ = v.lapic()?; 0 } catch { std.os.Errno { code } => code }
+    let closed = v.close()
+    if closed != 0 { fail std.os.Errno { code: closed } }
+    Bare { lapic, line, pit }
+}
+
+priv fn limits_on(b: Board, k: Kvm) -> Limits needs { Host, vmm_sys.Os } fails { std.os.Errno } {
+    let v = vcpu_new(b, k)?
+    let wide = kvm_bindings.x86_64.Cpuid.zero()
+    wide.nent = 257
+    let cpuid = try { v.set_cpuid2(wide)?; 0 } catch { std.os.Errno { code } => code }
+    let many = kvm_bindings.x86_64.Msrs.zero()
+    many.nmsrs = 17
+    let msrs = try { v.set_msrs(many)?; 0 } catch { std.os.Errno { code } => code }
+    // One register every host sets, then one no host has.
+    let two = one_msr(MSR_SYSENTER_CS, 1)
+    two.entries[1] = kvm_bindings.x86_64.MsrEntry { index: 0x12345678, reserved: 0, data: 1 }
+    two.nmsrs = 2
+    let refused = try { v.set_msrs(two)?; 0 } catch { std.os.Errno { code } => code }
+    let closed = v.close()
+    if closed != 0 { fail std.os.Errno { code: closed } }
+    Limits { cpuid, msrs, refused }
 }
 
 /// Gives `reply` its full size of `answer` bytes.
@@ -292,6 +442,82 @@ test "fake: the stop signal number is checked and each call reaches the host" {
     }
 }
 
+/// One fake boot. Returns the error number, or zero.
+priv fn fake_boot() -> i32 needs { Host, vmm_sys.Os } {
+    try { provide { Rig.Up(code_out()) } { let _ = Rig.boot(true)?; 0 } } catch {
+        std.os.Errno { code } => code
+        WrongApi { .. } => -1
+    }
+}
+
+test "fake: a boot makes each request once, in order" {
+    provide { vmm_sys.Ledger.Memory } {
+        provide { vmm_sys.Os.Fake, Host.Fake } {
+            let got = provide { Rig.Up(code_out()) } { Rig.boot(true)? }
+            assert got.leaves == 2 && got.pit_again == 0
+            assert vmm_sys.Audit.trace().contains("set:0 identity:4294688768 irqchip:0 pit:1 pit:0 vcpu:103 map_fd:103 sregs:0 regs:4096 cpuid:2 msrs:1 lapic:4 run:1 fpu:639 run:2 run:3 run:4 raise:4 lower:4 run:5 raise:3 run:6 unmap:8192 close:103")
+            assert clean()
+        }
+    }
+}
+
+test "fake: a failure at each boot request leaves nothing behind" {
+    let points: Vec<(u8, u64)> = [(AT_IRQ_CHIP, 1), (AT_PIT, 1), (AT_CPUID, 1), (AT_CPUID, 2), (AT_MSRS, 1), (AT_FPU, 1), (AT_LAPIC, 1), (AT_LAPIC, 2), (AT_LAPIC, 3), (AT_IRQ_LINE, 1), (AT_IRQ_LINE, 2), (AT_IRQ_LINE, 3)]
+    for (point, nth) in points {
+        provide { vmm_sys.Ledger.Memory } {
+            provide { vmm_sys.Os.Fake, Host.Fake } {
+                vmm_sys.Audit.fail_at(point, nth, vmm_sys.ENOMEM)
+                assert fake_boot() == vmm_sys.ENOMEM
+                assert vmm_sys.Audit.faults_fired() == 1
+                assert clean()
+            }
+        }
+    }
+}
+
+test "fake: a pulse lowers the line even when raising it failed" {
+    provide { vmm_sys.Ledger.Memory } {
+        provide { vmm_sys.Os.Fake, Host.Fake } {
+            vmm_sys.Audit.fail_at(AT_IRQ_LINE, 1, vmm_sys.EIO)
+            assert fake_boot() == vmm_sys.EIO
+            let trace = vmm_sys.Audit.trace()
+            assert trace.contains("run:4 lower:4") && !trace.contains("raise:4")
+        }
+    }
+}
+
+test "fake: registers the host did not all set are a failure" {
+    provide { vmm_sys.Ledger.Memory } {
+        provide { vmm_sys.Os.Fake, Host.Fake } {
+            vmm_sys.Audit.fail_at(AT_MSRS_SHORT, 1, 1)
+            assert fake_boot() == vmm_sys.EINVAL
+            assert clean()
+        }
+    }
+}
+
+test "fake: more CPUID leaves than there is room for are refused" {
+    provide { vmm_sys.Ledger.Memory } {
+        provide { vmm_sys.Os.Fake, Host.Fake } {
+            vmm_sys.Audit.fail_at(AT_CPUID_COUNT, 1, 257)
+            assert fake_boot() == vmm_sys.E2BIG
+            assert clean()
+        }
+    }
+}
+
+test "fake: too many entries never reach the host" {
+    provide { vmm_sys.Ledger.Memory } {
+        provide { vmm_sys.Os.Fake, Host.Fake } {
+            let got = provide { Rig.Up(code_out()) } { Rig.limits()? }
+            assert got.cpuid == vmm_sys.E2BIG && got.msrs == vmm_sys.E2BIG
+            let trace = vmm_sys.Audit.trace()
+            assert !trace.contains("cpuid:") && trace.contains("msrs:2") && !trace.contains("msrs:17")
+            assert clean()
+        }
+    }
+}
+
 /// Two VMs. A pin of the first is refused by the second, and by the proof
 /// that the second closed.
 priv fn wrong_vm_and_proof() -> bool needs { Host, vmm_sys.Os } fails { std.os.Errno, WrongApi } {
@@ -474,5 +700,55 @@ test "kvm: a spinning guest is stopped from another thread and one signal is tak
             }
             assert got == 101
         }
+    }
+}
+
+@tag("kvm")
+test "kvm: a guest sees the CPUID, register, FPU word and interrupt lines it was given" {
+    provide { vmm_sys.Os.Live, Host.Live } {
+        let got = provide { Rig.Up(code_report()) } { Rig.boot(true)? }
+        assert got.leaves > 2
+        assert got.seen.len() == 6
+        // The hypervisor bit, which this test forced on.
+        assert got.seen[0] >= 0 && (got.seen[0] & 0x80) == 0x80
+        assert got.seen[1] == 0x5A
+        assert got.seen[2] == 0x02
+        // Nothing pending on lines 3 and 4, then line 4, then both.
+        assert got.seen[3] >= 0 && (got.seen[3] & 0x18) == 0x00
+        assert (got.seen[4] & 0x18) == 0x10
+        assert (got.seen[5] & 0x18) == 0x18
+        // The local APIC kept the delivery mode it was given.
+        assert (got.lint1_before & 0x07) != MODE_NMI
+        assert (got.lint1_after & 0x07) == MODE_NMI
+        // A second timer is refused: the first one exists.
+        assert got.pit_again == vmm_sys.EEXIST
+    }
+}
+
+@tag("kvm")
+test "kvm: a guest given CPUID without the hypervisor bit does not see it" {
+    provide { vmm_sys.Os.Live, Host.Live } {
+        let got = provide { Rig.Up(code_report()) } { Rig.boot(false)? }
+        assert got.seen.len() == 6
+        assert got.seen[0] >= 0 && (got.seen[0] & 0x80) == 0x00
+    }
+}
+
+@tag("kvm")
+test "kvm: with no interrupt controllers the timer, the line and the local APIC are refused" {
+    provide { vmm_sys.Os.Live, Host.Live } {
+        let got = provide { Rig.Up(code_out()) } { Rig.bare()? }
+        assert got.pit == vmm_sys.ENOENT
+        assert got.line != 0
+        assert got.lapic == vmm_sys.EINVAL
+    }
+}
+
+@tag("kvm")
+test "kvm: too many entries are refused, and so is a register the host will not set" {
+    provide { vmm_sys.Os.Live, Host.Live } {
+        let got = provide { Rig.Up(code_out()) } { Rig.limits()? }
+        assert got.cpuid == vmm_sys.E2BIG && got.msrs == vmm_sys.E2BIG
+        assert got.refused == vmm_sys.EINVAL
     }
 }

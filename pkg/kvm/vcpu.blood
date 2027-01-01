@@ -34,6 +34,33 @@ pub fn Vcpu.set_sregs(v: Vcpu, sregs: kvm_bindings.x86_64.Sregs) needs { Host } 
     Host.set_sregs(key(), v.fd.raw(), sregs)?
 }
 
+/// Tells the vCPU what CPUID to report. Only the first `nent` entries are
+/// used, and more than there is room for is refused.
+pub fn Vcpu.set_cpuid2(v: Vcpu, cpuid: kvm_bindings.x86_64.Cpuid) needs { Host } fails { std.os.Errno } {
+    if cpuid.nent.to_u64() > kvm_bindings.x86_64.CPUID_ENTRIES { fail std.os.Errno { code: vmm_sys.E2BIG } }
+    Host.set_cpuid2(key(), v.fd.raw(), cpuid)?
+}
+
+/// Sets the first `nmsrs` registers of `msrs`. All of them or a failure:
+/// when the kernel stops at one it will not set, this fails with `EINVAL`.
+pub fn Vcpu.set_msrs(v: Vcpu, msrs: kvm_bindings.x86_64.Msrs) needs { Host } fails { std.os.Errno } {
+    if msrs.nmsrs.to_u64() > kvm_bindings.x86_64.MSR_ENTRIES { fail std.os.Errno { code: vmm_sys.E2BIG } }
+    if Host.set_msrs(key(), v.fd.raw(), msrs)? != msrs.nmsrs { fail std.os.Errno { code: vmm_sys.EINVAL } }
+}
+
+/// The local APIC's registers. It needs the in-kernel interrupt controllers.
+pub fn Vcpu.lapic(v: Vcpu) -> kvm_bindings.x86_64.LapicState needs { Host } fails { std.os.Errno } {
+    Host.get_lapic(key(), v.fd.raw())?
+}
+
+pub fn Vcpu.set_lapic(v: Vcpu, lapic: kvm_bindings.x86_64.LapicState) needs { Host } fails { std.os.Errno } {
+    Host.set_lapic(key(), v.fd.raw(), lapic)?
+}
+
+pub fn Vcpu.set_fpu(v: Vcpu, fpu: kvm_bindings.x86_64.Fpu) needs { Host } fails { std.os.Errno } {
+    Host.set_fpu(key(), v.fd.raw(), fpu)?
+}
+
 /// How many times this vCPU has entered the guest.
 pub fn Vcpu.runs(v: Vcpu) -> u64 { v.runs }
 
