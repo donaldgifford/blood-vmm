@@ -1,0 +1,92 @@
+namespace machine.x86_64
+
+// 64-bit long mode: the tables a guest needs in its memory before its first
+// instruction, and the registers that point at them. The shape follows
+// Firecracker's regs.rs and vmm-reference.
+//
+// Nothing here touches guest memory. `tables` returns bytes and the caller
+// copies them in, so a caller with its own memory type can use this.
+
+/// Where the boot tables go in guest memory. The page tables take three
+/// pages from `page_tables`. Nothing else may use these ranges until the
+/// guest has its own tables.
+@derive(Copy, Eq, Show)
+pub struct Tables {
+    /// The global descriptor table: four descriptors, 32 bytes.
+    pub gdt: u64
+    /// The interrupt descriptor table: eight bytes of zero.
+    pub idt: u64
+    /// Three pages: PML4, then the page directory pointers, then the page
+    /// directory. Page-aligned.
+    pub page_tables: u64
+}
+
+/// Bytes to copy into guest memory at `at`.
+pub struct Table { pub at: u64, pub bytes: Vec<u8> }
+
+pub const PAGE_TABLES_LEN: u64 = 0x3000
+
+/// How much guest memory the page tables map to itself, from address 0.
+pub const IDENTITY_MAPPED: u64 = 0x40000000
+
+priv const GDT_CODE: u16 = 0xA09B
+priv const GDT_DATA: u16 = 0xC093
+priv const GDT_TSS: u16 = 0x808B
+
+/// The descriptors: null, 64-bit code, data, task state.
+pub fn gdt() -> [u64; 4] {
+    [0, gdt_entry(GDT_CODE, 0, 0xFFFFF), gdt_entry(GDT_DATA, 0, 0xFFFFF), gdt_entry(GDT_TSS, 0, 0xFFFFF)]
+}
+
+priv fn put_u64(mut out: Vec<u8>, at: u64, value: u64) {
+    for i in 0..8 { out[at + i] = ((value >> (i * 8)) & 0xFF).to_u8() }
+}
+
+priv const PRESENT_WRITABLE: u64 = 0x03
+priv const PRESENT_WRITABLE_LARGE: u64 = 0x83
+
+/// The tables for `t`: the descriptor table, an empty interrupt table, and
+/// page tables that map the first GiB to itself in 2 MiB pages.
+pub fn tables(t: Tables) -> Vec<Table> {
+    let g = gdt()
+    let gdt_bytes = std.Vec.zeroed_u8(32)
+    for i in 0..4 { put_u64(mut gdt_bytes, i * 8, g[i]) }
+    let pages = std.Vec.zeroed_u8(PAGE_TABLES_LEN)
+    put_u64(mut pages, 0, (t.page_tables + 0x1000) | PRESENT_WRITABLE)
+    put_u64(mut pages, 0x1000, (t.page_tables + 0x2000) | PRESENT_WRITABLE)
+    for i in 0..512 { put_u64(mut pages, 0x2000 + i * 8, (i << 21) | PRESENT_WRITABLE_LARGE) }
+    [Table { at: t.gdt, bytes: move gdt_bytes },
+     Table { at: t.idt, bytes: std.Vec.zeroed_u8(8) },
+     Table { at: t.page_tables, bytes: move pages }]
+}
+
+priv const CR0_PE: u64 = 0x1
+priv const CR0_PG: u64 = 0x80000000
+priv const CR4_PAE: u64 = 0x20
+priv const EFER_LME: u64 = 0x100
+priv const EFER_LMA: u64 = 0x400
+
+/// `sregs` changed to run 64-bit code with the tables at `t`: flat
+/// segments, paging on, long mode active. Everything else is kept, so pass
+/// what the vCPU reported.
+pub fn long_mode_sregs(sregs: kvm_bindings.x86_64.Sregs, t: Tables) -> kvm_bindings.x86_64.Sregs {
+    let g = gdt()
+    let out = sregs
+    let data = segment_from_gdt(g[2], 2)
+    out.cs = segment_from_gdt(g[1], 1)
+    out.ds = data
+    out.es = data
+    out.fs = data
+    out.gs = data
+    out.ss = data
+    out.tr = segment_from_gdt(g[3], 3)
+    out.gdt.base = t.gdt
+    out.gdt.limit = 31
+    out.idt.base = t.idt
+    out.idt.limit = 7
+    out.cr0 = out.cr0 | CR0_PE | CR0_PG
+    out.cr3 = t.page_tables
+    out.cr4 = out.cr4 | CR4_PAE
+    out.efer = out.efer | EFER_LME | EFER_LMA
+    out
+}

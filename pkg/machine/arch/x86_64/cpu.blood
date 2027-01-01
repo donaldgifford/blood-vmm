@@ -1,0 +1,99 @@
+namespace machine.x86_64
+
+// What a vCPU is told before a boot, apart from where to start: CPUID, the
+// model-specific registers, the local APIC's two interrupt pins and the
+// FPU. Each function takes a `kvm.Vcpu` and needs no machine.
+
+priv const LEAF_FEATURES: u32 = 0x1
+priv const LEAF_THERMAL: u32 = 0x6
+priv const LEAF_TOPOLOGY: u32 = 0xB
+priv const ECX_HYPERVISOR: u32 = 0x80000000
+priv const ECX_ENERGY_BIAS: u32 = 0x8
+priv const EBX_CLFLUSH_8: u32 = 0x800
+
+/// The CPUID a vCPU is given for a boot, from what the host supports,
+/// changed as the C reference of P14 changes it. Leaf 1 says the guest runs
+/// under a hypervisor, and its `ebx` is replaced by `apic_id` and a cache
+/// line of 64 bytes. Leaf 6 loses the energy bias hint. Leaf 0xB carries
+/// `apic_id`.
+pub fn boot_cpuid(supported: kvm_bindings.x86_64.Cpuid, apic_id: u8) -> kvm_bindings.x86_64.Cpuid {
+    let out = supported
+    for i in 0..out.nent.to_u64() {
+        let e = out.entries[i]
+        if e.function == LEAF_FEATURES {
+            e.ecx = e.ecx | ECX_HYPERVISOR
+            e.ebx = EBX_CLFLUSH_8 | (apic_id.to_u32() << 24)
+        }
+        if e.function == LEAF_THERMAL { e.ecx = e.ecx & ~ECX_ENERGY_BIAS }
+        if e.function == LEAF_TOPOLOGY { e.edx = apic_id.to_u32() }
+        out.entries[i] = e
+    }
+    out
+}
+
+pub const MSR_IA32_SYSENTER_CS: u32 = 0x174
+pub const MSR_IA32_SYSENTER_ESP: u32 = 0x175
+pub const MSR_IA32_SYSENTER_EIP: u32 = 0x176
+pub const MSR_STAR: u32 = 0xC0000081
+pub const MSR_CSTAR: u32 = 0xC0000083
+pub const MSR_KERNEL_GS_BASE: u32 = 0xC0000102
+pub const MSR_SYSCALL_MASK: u32 = 0xC0000084
+pub const MSR_LSTAR: u32 = 0xC0000082
+pub const MSR_IA32_TSC: u32 = 0x10
+pub const MSR_IA32_MISC_ENABLE: u32 = 0x1A0
+
+/// Fast string operations, the one bit of `MSR_IA32_MISC_ENABLE` a boot sets.
+pub const MISC_ENABLE_FAST_STRING: u64 = 1
+
+/// The registers the C reference of P14 sets before a boot: nine at zero,
+/// then fast strings on. Firecracker sets the same ten and then a default
+/// memory type in `MSR_MTRRdefType`, which is not set here.
+pub fn boot_msrs() -> kvm_bindings.x86_64.Msrs {
+    let zeroed: [u32; 9] = [MSR_IA32_SYSENTER_CS, MSR_IA32_SYSENTER_ESP, MSR_IA32_SYSENTER_EIP, MSR_STAR, MSR_CSTAR,
+                            MSR_KERNEL_GS_BASE, MSR_SYSCALL_MASK, MSR_LSTAR, MSR_IA32_TSC]
+    let out = kvm_bindings.x86_64.Msrs.zero()
+    for i in 0..9 { out.entries[i] = kvm_bindings.x86_64.MsrEntry { index: zeroed[i], reserved: 0, data: 0 } }
+    out.entries[9] = kvm_bindings.x86_64.MsrEntry { index: MSR_IA32_MISC_ENABLE, reserved: 0, data: MISC_ENABLE_FAST_STRING }
+    out.nmsrs = 10
+    out
+}
+
+/// The host would not set the model-specific register `index`.
+@derive(Copy, Eq, Show)
+pub struct MsrRefused { pub index: u32 }
+
+/// Sets every register of `msrs`, or fails naming the first one refused.
+pub fn set_msrs(v: kvm.Vcpu, msrs: kvm_bindings.x86_64.Msrs) needs { kvm.Host } fails { std.os.Errno, MsrRefused } {
+    let set = v.set_msrs(msrs)?
+    if set < msrs.nmsrs { fail MsrRefused { index: msrs.entries[set.to_u64()].index } }
+}
+
+priv const APIC_LVT0: u64 = 0x350
+priv const APIC_LVT1: u64 = 0x360
+priv const APIC_MODE_NMI: u8 = 0x4
+priv const APIC_MODE_EXTINT: u8 = 0x7
+
+/// `state` with its two local pins set as a PC has them: LINT0 takes
+/// interrupts from the legacy controller and LINT1 is the NMI. The delivery
+/// mode is bits 8 to 10 of each register.
+pub fn lint(state: kvm_bindings.x86_64.LapicState) -> kvm_bindings.x86_64.LapicState {
+    let out = state
+    out.regs[APIC_LVT0 + 1] = (out.regs[APIC_LVT0 + 1] & 0xF8) | APIC_MODE_EXTINT
+    out.regs[APIC_LVT1 + 1] = (out.regs[APIC_LVT1 + 1] & 0xF8) | APIC_MODE_NMI
+    out
+}
+
+/// Sets the local APIC's two pins as `lint` says. The VM must have its
+/// interrupt controllers.
+pub fn set_lint(v: kvm.Vcpu) needs { kvm.Host } fails { std.os.Errno } {
+    v.set_lapic(lint(v.lapic()?))?
+}
+
+/// The FPU state a boot starts with: the control words at their reset
+/// values.
+pub fn boot_fpu() -> kvm_bindings.x86_64.Fpu {
+    let out = kvm_bindings.x86_64.Fpu.zero()
+    out.fcw = 0x37F
+    out.mxcsr = 0x1F80
+    out
+}

@@ -17,11 +17,38 @@ pub enum Start {
     /// 16-bit real mode with a flat code segment, about to execute the byte
     /// at guest address `entry`, which must be below 64 KiB.
     RealMode { entry: u64 },
+    /// 64-bit long mode as the Linux 64-bit boot protocol wants it: about
+    /// to execute `entry`, with `boot_params` in `rsi`, interrupts off and
+    /// `stack` in `rsp` and `rbp`. The bytes of `tables(tables)` must be in
+    /// guest memory, and `entry` inside the first GiB that they map.
+    ///
+    /// Another way into a kernel, such as PVH, is another variant.
+    Linux64 { entry: u64, boot_params: u64, stack: u64, tables: Tables },
 }
 
-/// Sets a new vCPU's registers for `start`.
+/// Sets a new vCPU's registers for `start`. CPUID, the model-specific
+/// registers and the local APIC are not part of where a vCPU starts: see
+/// `boot_cpuid`, `set_msrs` and `set_lint`.
 pub fn apply(start: Start, v: kvm.Vcpu) needs { kvm.Host } fails { std.os.Errno } {
-    match start { .RealMode { entry } => real_mode(v, entry)? }
+    match start {
+        .RealMode { entry } => real_mode(v, entry)?
+        .Linux64 { entry, boot_params, stack, tables } => linux64(v, entry, boot_params, stack, tables)?
+    }
+}
+
+priv fn linux64(v: kvm.Vcpu, entry: u64, boot_params: u64, stack: u64, t: Tables) needs { kvm.Host } fails { std.os.Errno } {
+    if entry >= IDENTITY_MAPPED || t.page_tables % 0x1000 != 0 { fail std.os.Errno { code: vmm_sys.EINVAL } }
+    let regs = kvm_bindings.x86_64.Regs.zero()
+    regs.rip = entry
+    regs.rflags = RFLAGS_RESERVED
+    regs.rsp = stack
+    regs.rbp = stack
+    regs.rsi = boot_params
+    v.set_regs(regs)?
+    // On a Linux 6.18 host this does not reach a guest that has not used
+    // the FPU yet, and the guest gets the same values by default: PKG-09.
+    v.set_fpu(boot_fpu())?
+    v.set_sregs(long_mode_sregs(v.sregs()?, t))?
 }
 
 priv fn real_mode(v: kvm.Vcpu, entry: u64) needs { kvm.Host } fails { std.os.Errno } {

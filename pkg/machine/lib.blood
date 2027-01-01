@@ -100,7 +100,23 @@ priv fn board_new(k: kvm.Kvm, mem: vm_memory.Memory, t: Teardown) -> Board from 
     b
 }
 
-priv fn started(mut v: kvm.Vcpu, start: x86_64.Start, buses: Buses, control: Control) -> Outcome needs { kvm.Host, vmm_sys.Os, vm_device.Devices } fails { std.os.Errno, kvm.BadExit } {
+/// What a vCPU needs before a kernel and a real-mode stub does not: the
+/// host's CPUID and the boot registers. A register the host refuses is
+/// reported as `EINVAL`. A caller that wants its name calls
+/// `x86_64.set_msrs` on a vCPU of its own.
+priv fn identify(v: kvm.Vcpu, k: kvm.Kvm, id: u32) needs { kvm.Host } fails { std.os.Errno } {
+    v.set_cpuid2(x86_64.boot_cpuid(k.supported_cpuid()?, id.to_u8()))?
+    try { x86_64.set_msrs(v, x86_64.boot_msrs())? } catch {
+        x86_64.MsrRefused { .. } => fail std.os.Errno { code: vmm_sys.EINVAL }
+        _ => ?
+    }
+}
+
+priv fn started(mut v: kvm.Vcpu, k: kvm.Kvm, id: u32, start: x86_64.Start, buses: Buses, control: Control) -> Outcome needs { kvm.Host, vmm_sys.Os, vm_device.Devices } fails { std.os.Errno, kvm.BadExit } {
+    match start {
+        .Linux64 { .. } => identify(v, k, id)?
+        .RealMode { .. } => ()
+    }
     x86_64.apply(start, v)?
     drive(mut v, buses, control)?
 }
@@ -111,7 +127,7 @@ priv fn run_vcpu(b: Board, k: kvm.Kvm, id: u32, start: x86_64.Start, buses: Buse
     // The session is marked over on every way out, including the ones
     // before the guest is first entered, so that no thread waits for it.
     let v = try { b.vm.create_vcpu(k, id)? } catch { std.os.Errno { code } => { ended(control); fail std.os.Errno { code } } }
-    let outcome = try { started(mut v, start, buses, control)? } catch {
+    let outcome = try { started(mut v, k, id, start, buses, control)? } catch {
         std.os.Errno { code } => { let _ = v.close(); ended(control); fail std.os.Errno { code } }
         kvm.BadExit { why } => { let _ = v.close(); ended(control); fail kvm.BadExit { why } }
     }
