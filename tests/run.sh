@@ -8,7 +8,9 @@
 #   3. Each misuse case under tests/refused/PACKAGE is rejected by the
 #      compiler with the diagnostic its cases.txt names.
 #   4. Each planted defect below makes the tests fail. A defect the tests
-#      accept means the tests do not cover it.
+#      accept means the tests do not cover it. A defect runs the tests of
+#      the package it is in and of every package that depends on that one,
+#      and DEFECT_JOBS of them run at once.
 #   5. The kernel still keeps a VM alive behind an open vCPU, which is what
 #      the vCPU's borrow of its VM guards against.
 #   6. The guest example prints what the P07 C reference prints, and runs
@@ -224,6 +226,15 @@ readonly LIMIT=300
 readonly HANG_LIMIT=90
 limit="${LIMIT}"
 
+# How many defects are planted at once. Each is its own copy of the
+# workspace with its own compiler store. Set DEFECT_JOBS=1 to plant them one
+# after another. Four gave the same failure counts as one on a 16 CPU
+# workstation. Eight did not: two defects in machine were then caught by a
+# different number of tests, one of them by a timeout, so a machine under
+# that load can no longer tell a caught defect from a slow test.
+# GATE_TIMES=1 also prints the slowest defects.
+readonly DEFECT_JOBS="${DEFECT_JOBS:-4}"
+
 # How many times each profile's trace is compared with the C reference.
 readonly EXAMPLE_RUNS=20
 
@@ -369,55 +380,124 @@ run_refused() {
   done
 }
 
-run_defects() {
-  local entry what file expr dir got hangs n=0
-  local -a only=()
-  note "== planted defects"
-  for entry in "${DEFECTS[@]}"; do
-    IFS='|' read -r what file expr <<< "${entry}"
-    n=$((n + 1))
-    only=()
-    limit="${LIMIT}"
-    hangs=0
-    if [[ "${what}" == hangs:* ]]; then
-      what="${what#hangs:}"
-      hangs=1
-    fi
-    if [[ "${what}" == fake:* ]]; then
-      what="${what#fake:}"
-      only=(--skip-tag kvm)
-    fi
-    if [[ "${what}" == kvm:* ]]; then
-      what="${what#kvm:}"
-      if [[ "${HAVE_KVM}" -eq 0 ]]; then
-        note "  skip  ${what}: only a KVM test can catch it"
-        continue
-      fi
-    fi
-    dir="$(stage "defect-${n}")"
-    sed -i "${expr}" "${dir}/${file}"
-    if cmp -s "${dir}/${file}" "${ROOT}/${file}"; then
-      bad "${what}: the defect was not planted"
-      continue
-    fi
-    if [[ "${hangs}" -eq 1 ]]; then
-      limit="${HANG_LIMIT}"
-      only+=(machine)
-    fi
-    got="$(counts "${dir}" "${only[@]}")"
-    limit="${LIMIT}"
-    if [[ "${got}" == hung ]]; then
-      ok "${what}: the tests hung and were stopped"
-    elif [[ "${got}" != *"refused=0" ]]; then
-      # A defect the compiler refuses was never put to a test, so it says
-      # nothing about the tests. Plant one that compiles.
-      bad "${what}: the defect does not compile (${got:-no summary})"
-    elif [[ -n "${got}" ]] && ! all_passed "${got}"; then
-      ok "${what}: ${got}"
-    else
-      bad "${what}: tests still pass (${got:-no summary})"
+# Prints the packages whose tests can reach FILE: the package that holds it
+# and every package that depends on that one, directly or not. A test in any
+# other package cannot call the changed code, because the compiler refuses a
+# dependency the manifest does not declare. Packages with no tests are left
+# out.
+targets_for() {
+  local file="$1" member name dep changed=1
+  local -A deps=() reach=()
+  local -a members=()
+  mapfile -t members < <(grep -oE '"(pkg|tests/conformance)/[a-z_]+"' "${ROOT}/workspace.blood" | tr -d '"')
+  for member in "${members[@]}"; do
+    name="${member##*/}"
+    deps["${name}"]="$(grep -oE 'Dep \{ name: "[a-z_]+"' "${ROOT}/${member}/package.blood" | grep -oE '"[a-z_]+"' | tr -d '"' | paste -sd' ' - || true)"
+    if [[ "${file}" == "${member}/"* ]]; then reach["${name}"]=1; fi
+  done
+  while [[ "${changed}" -eq 1 ]]; do
+    changed=0
+    for name in "${!deps[@]}"; do
+      [[ -n "${reach[${name}]:-}" ]] && continue
+      for dep in ${deps[${name}]}; do
+        if [[ -n "${reach[${dep}]:-}" ]]; then
+          reach["${name}"]=1
+          changed=1
+          break
+        fi
+      done
+    done
+  done
+  for member in "${members[@]}"; do
+    name="${member##*/}"
+    if [[ -n "${reach[${name}]:-}" ]] && compgen -G "${ROOT}/${member}/*_tests.blood" > /dev/null; then
+      printf '%s\n' "${name}"
     fi
   done
+}
+
+# Plants defect N and writes its verdict to ${WORK}/defect-N.verdict as one
+# line: "ok", "bad" or "skip", a tab, and the text to print.
+defect() {
+  local n="$1" entry="$2" what file expr dir got hangs=0 start="${SECONDS}"
+  local -a only=()
+  local out="${WORK}/defect-${n}.verdict"
+  IFS='|' read -r what file expr <<< "${entry}"
+  limit="${LIMIT}"
+  if [[ "${what}" == hangs:* ]]; then
+    what="${what#hangs:}"
+    hangs=1
+  fi
+  if [[ "${what}" == fake:* ]]; then
+    what="${what#fake:}"
+    only=(--skip-tag kvm)
+  fi
+  if [[ "${what}" == kvm:* ]]; then
+    what="${what#kvm:}"
+    if [[ "${HAVE_KVM}" -eq 0 ]]; then
+      printf 'skip\t%s: only a KVM test can catch it\n' "${what}" > "${out}"
+      return
+    fi
+  fi
+  dir="$(stage "defect-${n}")"
+  sed -i "${expr}" "${dir}/${file}"
+  if cmp -s "${dir}/${file}" "${ROOT}/${file}"; then
+    printf 'bad\t%s: the defect was not planted\n' "${what}" > "${out}"
+    return
+  fi
+  if [[ "${hangs}" -eq 1 ]]; then
+    limit="${HANG_LIMIT}"
+    only+=(machine)
+  else
+    mapfile -t -O "${#only[@]}" only < <(targets_for "${file}")
+  fi
+  got="$(counts "${dir}" "${only[@]}")"
+  rm -rf "${dir}" "${dir}.db"
+  printf '%s %s\n' "$((SECONDS - start))" "${what}" > "${WORK}/defect-${n}.time"
+  if [[ "${got}" == hung ]]; then
+    printf 'ok\t%s: the tests hung and were stopped\n' "${what}" > "${out}"
+  elif [[ "${got}" != *"refused=0" ]]; then
+    # A defect the compiler refuses was never put to a test, so it says
+    # nothing about the tests. Plant one that compiles.
+    printf 'bad\t%s: the defect does not compile (%s)\n' "${what}" "${got:-no summary}" > "${out}"
+  elif [[ -n "${got}" ]] && ! all_passed "${got}"; then
+    printf 'ok\t%s: %s\n' "${what}" "${got}" > "${out}"
+  else
+    printf 'bad\t%s: tests still pass (%s)\n' "${what}" "${got:-no summary}" > "${out}"
+  fi
+}
+
+# Plants every defect, DEFECT_JOBS at a time, and prints the verdicts in the
+# order of the list. Each defect runs only the tests of the packages that
+# can reach the changed file.
+run_defects() {
+  local entry kind text n=0 running=0
+  note "== planted defects"
+  for entry in "${DEFECTS[@]}"; do
+    n=$((n + 1))
+    if [[ "${running}" -ge "${DEFECT_JOBS}" ]]; then
+      wait -n || true
+      running=$((running - 1))
+    fi
+    defect "${n}" "${entry}" &
+    running=$((running + 1))
+  done
+  wait
+  for ((n = 1; n <= ${#DEFECTS[@]}; n++)); do
+    if ! IFS=$'\t' read -r kind text 2> /dev/null < "${WORK}/defect-${n}.verdict"; then
+      bad "defect ${n}: no verdict was written"
+      continue
+    fi
+    case "${kind}" in
+      ok) ok "${text}" ;;
+      skip) note "  skip  ${text}" ;;
+      *) bad "${text}" ;;
+    esac
+  done
+  if [[ -n "${GATE_TIMES:-}" ]]; then
+    note "  slowest defects, in seconds:"
+    cat "${WORK}"/defect-*.time | sort -rn | head -n 12 | sed 's/^/    /'
+  fi
 }
 
 # The value after KEY= in the output of the example's cycles mode.
@@ -548,17 +628,19 @@ run_serial() {
   done
 }
 
+# Runs one stage and prints how long it took.
+timed() {
+  local start="${SECONDS}"
+  "$@"
+  note "  time  $1: $((SECONDS - start)) s"
+}
+
 main() {
-  run_tests
-  run_bindgen
-  run_depcheck
-  run_refused
-  run_defects
-  run_kernel
-  run_board
-  run_loader
-  run_serial
-  run_example
+  local stage
+  for stage in run_tests run_bindgen run_depcheck run_refused run_defects run_kernel run_board run_loader run_serial run_example; do
+    timed "${stage}"
+  done
+  note "  time  total: ${SECONDS} s"
   if [[ "${failures}" -eq 0 && "${HAVE_KVM}" -eq 0 ]]; then
     note "RESULT PKG PASS (no usable /dev/kvm: KVM tests left out)"
   elif [[ "${failures}" -eq 0 ]]; then
