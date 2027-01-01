@@ -1,0 +1,9 @@
+Package {
+    name: "boot_params"
+    version: "0.1.0"
+    deps: [Dep { name: "linux_loader" }]
+    ffi: Ffi {
+        symbols: ["bp_*"]
+        linux: Link { c_sources: ["oracle.c"] }
+    }
+}

@@ -1,0 +1,61 @@
+namespace boot_params
+
+test "the page is as long as C's structure, and holds as many memory ranges" {
+    provide { Oracle } {
+        assert Oracle.sizeof() == linux_loader.BOOT_PARAMS_LEN
+        assert Oracle.e820_max() == linux_loader.E820_MAX_ENTRIES
+    }
+}
+
+test "a page with defaults matches C byte for byte" {
+    provide { Oracle } {
+        let theirs = Page { bytes: [0xEE; 4096] }
+        Oracle.fill(mut theirs, 0x1000000, 0, 0, 0, 0)
+        assert first_difference(linux_loader.BootParams.new().into_bytes(), theirs) == -1
+    }
+}
+
+test "the page the boot reference writes matches C byte for byte" {
+    provide { Oracle } {
+        let theirs = Page { bytes: [0xEE; 4096] }
+        Oracle.fill(mut theirs, 0x1000000, 0x20000, 38, 0x0FFFD000, 0x2345)
+        Oracle.add_e820(mut theirs, 0, 0x9FC00, 1)
+        Oracle.add_e820(mut theirs, 0x100000, 0x0FF00000, 1)
+        let mine = linux_loader.BootParams.new()
+        mine.set_cmdline(0x20000, 38)
+        mine.set_ramdisk(0x0FFFD000, 0x2345)
+        mine.add_e820(0, 0x9FC00, linux_loader.E820_RAM)?
+        mine.add_e820(0x100000, 0x0FF00000, linux_loader.E820_RAM)?
+        assert first_difference(mine.into_bytes(), theirs) == -1
+    }
+}
+
+test "every field takes its full width, and a full memory map matches" {
+    provide { Oracle } {
+        let theirs = Page { bytes: [0xEE; 4096] }
+        Oracle.fill(mut theirs, 0xA1A2A3A4, 0xB1B2B3B4, 0xC1C2C3C4, 0xD1D2D3D4, 0xE1E2E3E4)
+        let mine = linux_loader.BootParams.new()
+        mine.set_kernel_alignment(0xA1A2A3A4)
+        mine.set_cmdline(0xB1B2B3B4, 0xC1C2C3C4)
+        mine.set_ramdisk(0xD1D2D3D4, 0xE1E2E3E4)
+        for i in 0..128u64 {
+            let addr = 0x1112131415161700 + i
+            let size = 0x2122232425262700 + i
+            let kind = 0x31323300 + i.to_u32()
+            Oracle.add_e820(mut theirs, addr, size, kind)
+            mine.add_e820(addr, size, kind)?
+        }
+        assert mine.e820_entries() == 128
+        assert first_difference(mine.into_bytes(), theirs) == -1
+    }
+}
+
+test "a page that differs in one byte is seen" {
+    provide { Oracle } {
+        let theirs = Page { bytes: [0; 4096] }
+        Oracle.fill(mut theirs, 0x1000000, 0x20000, 38, 0, 0)
+        let mine = linux_loader.BootParams.new()
+        mine.set_cmdline(0x20000, 39)
+        assert first_difference(mine.into_bytes(), theirs) == 0x238
+    }
+}

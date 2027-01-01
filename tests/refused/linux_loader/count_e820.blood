@@ -1,0 +1,9 @@
+namespace consumer
+
+// The entry count is kept by `add_e820`. Written by hand it could name
+// more entries than the page has room for.
+pub fn count_e820() -> u64 {
+    let params = linux_loader.BootParams.new()
+    params.page[0x1E8] = 200
+    params.e820_entries()
+}

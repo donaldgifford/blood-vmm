@@ -28,6 +28,7 @@ this project adheres to [Semantic Versioning](https://semver.org/).
 - *(tools)* Generate kvm_bindings from the kernel headers
 - *(spikes)* Add P14 to boot the pinned Linux kernel from C
 - *(kvm)* Add the requests a Linux boot needs
+- *(linux_loader)* Plan a kernel load and build its boot inputs
 
 ### Bug Fixes
 
@@ -68,6 +69,7 @@ this project adheres to [Semantic Versioning](https://semver.org/).
 - Record P14 and the three Phase 3 tasks it completes
 - Bring INV-0006 up to date with PKG-08 and P14
 - Record the boot requests in PKG-09
+- Record linux_loader in PKG-10
 
 ### Performance
 

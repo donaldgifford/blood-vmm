@@ -1,0 +1,219 @@
+namespace linux_loader
+
+// Images are built here, a header and program headers followed by whatever
+// a test pokes in.
+
+priv const LOAD: u32 = 1
+priv const NOTE: u32 = 4
+
+@derive(Copy)
+priv struct Seg { kind: u32, offset: u64, paddr: u64, filesz: u64, memsz: u64 }
+
+priv fn poke(mut image: Vec<u8>, at: u64, bytes: u64, value: u64) {
+    for i in 0..bytes { image[at + i] = ((value >> (8 * i)) & 0xFF).to_u8() }
+}
+
+/// A 64-bit little-endian ELF image of `len` bytes, with its program
+/// headers straight after the header.
+priv fn image_of(len: u64, entry: u64, segs: [Seg]) -> Vec<u8> {
+    let image = std.Vec.zeroed_u8(len)
+    poke(mut image, 0, 4, 0x464C457F)
+    image[4] = 2
+    image[5] = 1
+    image[6] = 1
+    poke(mut image, 24, 8, entry)
+    poke(mut image, 32, 8, 64)
+    poke(mut image, 52, 2, 64)
+    poke(mut image, 54, 2, 56)
+    poke(mut image, 56, 2, segs.len())
+    for i in 0..segs.len() {
+        let at = 64 + i * 56
+        poke(mut image, at, 4, segs[i].kind.to_u64())
+        poke(mut image, at + 8, 8, segs[i].offset)
+        poke(mut image, at + 24, 8, segs[i].paddr)
+        poke(mut image, at + 32, 8, segs[i].filesz)
+        poke(mut image, at + 40, 8, segs[i].memsz)
+    }
+    image
+}
+
+/// Writes one note at `at` and returns where the next one goes.
+priv fn note(mut image: Vec<u8>, at: u64, name: [u8], kind: u32, desc: [u8]) -> u64 {
+    poke(mut image, at, 4, name.len())
+    poke(mut image, at + 4, 4, desc.len())
+    poke(mut image, at + 8, 4, kind.to_u64())
+    for i in 0..name.len() { image[at + 12 + i] = name[i] }
+    let desc_at = at + 12 + ((name.len() + 3) & ~3u64)
+    for i in 0..desc.len() { image[desc_at + i] = desc[i] }
+    desc_at + ((desc.len() + 3) & ~3u64)
+}
+
+priv fn why_of(image: [u8], offset: Option<u64>, highmem: Option<u64>) -> Option<Why> {
+    try { let _ = plan(image, offset, highmem)?; .None } catch { Refused { why } => .Some(why) }
+}
+
+/// Two segments as a kernel has them: code, then data with room after it.
+priv fn two_segments() -> Vec<u8> {
+    image_of(0x800, 0x1000040, [
+        Seg { kind: LOAD, offset: 0x200, paddr: 0x1000000, filesz: 0x100, memsz: 0x100 },
+        Seg { kind: LOAD, offset: 0x400, paddr: 0x1200000, filesz: 0x80, memsz: 0x3000 },
+    ])
+}
+
+priv const XEN: [u8; 4] = [0x58, 0x65, 0x6E, 0x00]
+
+test "elf: each loadable segment is a piece at its physical address" {
+    let p = plan(two_segments(), .None, .None)?
+    assert p.kernel_load == 0x1000040
+    assert p.kernel_end == 0x1203000
+    assert p.pvh == .NotPresent
+    assert p.pieces.len() == 2
+    assert p.pieces[0] == Piece { file_at: 0x200, len: 0x100, guest_at: 0x1000000 }
+    assert p.pieces[1] == Piece { file_at: 0x400, len: 0x80, guest_at: 0x1200000 }
+}
+
+test "elf: the end is the highest end in memory, whatever the order" {
+    let image = image_of(0x800, 0x1000, [
+        Seg { kind: LOAD, offset: 0x400, paddr: 0x9000, filesz: 0x10, memsz: 0x1000 },
+        Seg { kind: LOAD, offset: 0x200, paddr: 0x1000, filesz: 0x10, memsz: 0x10 },
+    ])
+    assert plan(image, .None, .None)?.kernel_end == 0xA000
+}
+
+test "elf: a load offset moves every piece and the entry point" {
+    let p = plan(two_segments(), .Some(0x200000), .None)?
+    assert p.kernel_load == 0x1200040
+    assert p.kernel_end == 0x1403000
+    assert p.pieces[0].guest_at == 0x1200000
+    assert p.pieces[1].guest_at == 0x1400000
+    assert p.pieces[0].file_at == 0x200
+}
+
+test "elf: an entry point below high memory is refused" {
+    assert why_of(two_segments(), .None, .Some(0x1000041)) == .Some(.InvalidEntryAddress)
+    assert why_of(two_segments(), .None, .Some(0x1000040)) == .None
+    // The check is on the entry point in the file, before any offset.
+    assert why_of(two_segments(), .Some(0x200000), .Some(0x1000041)) == .Some(.InvalidEntryAddress)
+}
+
+test "elf: a bad header is refused for the right reason" {
+    let short = two_segments()
+    assert why_of(short[0..63], .None, .None) == .Some(.ReadElfHeader)
+    let empty: Vec<u8> = []
+    assert why_of(empty, .None, .None) == .Some(.ReadElfHeader)
+
+    let magic = two_segments()
+    magic[3] = 0x47
+    assert why_of(magic, .None, .None) == .Some(.InvalidElfMagicNumber)
+
+    let narrow = two_segments()
+    narrow[4] = 1
+    assert why_of(narrow, .None, .None) == .Some(.NotElf64)
+
+    let big = two_segments()
+    big[5] = 2
+    assert why_of(big, .None, .None) == .Some(.BigEndianElfOnLittle)
+
+    let size = two_segments()
+    poke(mut size, 54, 2, 57)
+    assert why_of(size, .None, .None) == .Some(.InvalidProgramHeaderSize)
+
+    let early = two_segments()
+    poke(mut early, 32, 8, 63)
+    assert why_of(early, .None, .None) == .Some(.InvalidProgramHeaderOffset)
+}
+
+test "elf: program headers and pieces must lie inside the image" {
+    // The second program header ends at byte 176.
+    let image = two_segments()
+    assert why_of(image[0..175], .None, .None) == .Some(.ReadProgramHeader)
+
+    let far = two_segments()
+    poke(mut far, 32, 8, 0xFFFFFFFFFFFFFFF0)
+    assert why_of(far, .None, .None) == .Some(.ReadProgramHeader)
+
+    // The second piece is bytes 0x400 to 0x480.
+    assert why_of(image[0..0x47F], .None, .None) == .Some(.ReadKernelImage)
+    assert why_of(image[0..0x480], .None, .None) == .None
+
+    let wrapped = two_segments()
+    poke(mut wrapped, 64 + 8, 8, 0xFFFFFFFFFFFFFFFF)
+    assert why_of(wrapped, .None, .None) == .Some(.ReadKernelImage)
+}
+
+test "elf: a piece longer in the file than in memory is refused" {
+    let image = image_of(0x800, 0x1000, [Seg { kind: LOAD, offset: 0x200, paddr: 0x1000, filesz: 0x101, memsz: 0x100 }])
+    assert why_of(image, .None, .None) == .Some(.FileLongerThanMemory)
+}
+
+test "elf: addresses that overflow are refused" {
+    let top: u64 = 0xFFFFFFFFFFFFFFFF
+    assert why_of(two_segments(), .Some(top - 0x100003F), .None) == .Some(.Overflow)
+    // The entry point fits and the second segment's address does not.
+    assert why_of(two_segments(), .Some(top - 0x11FFFFF), .None) == .Some(.InvalidProgramHeaderAddress)
+    let high = image_of(0x800, 0x1000, [Seg { kind: LOAD, offset: 0x200, paddr: top - 0xFF, filesz: 0x100, memsz: 0x101 }])
+    assert why_of(high, .None, .None) == .Some(.MemoryOverflow)
+    // A segment that ends on the last address is accepted.
+    let last = image_of(0x800, 0x1000, [Seg { kind: LOAD, offset: 0x200, paddr: top - 0x100, filesz: 0x100, memsz: 0x100 }])
+    assert plan(last, .None, .None)?.kernel_end == top
+}
+
+test "elf: segments that load nothing are left out" {
+    let image = image_of(0x800, 0x1000, [
+        Seg { kind: 6, offset: 0x40, paddr: 0x5000, filesz: 0x70, memsz: 0x70 },
+        Seg { kind: LOAD, offset: 0x200, paddr: 0x1000, filesz: 0x10, memsz: 0x10 },
+        // All zeros in memory: nothing to copy, and upstream does not count it.
+        Seg { kind: LOAD, offset: 0x300, paddr: 0x800000, filesz: 0, memsz: 0x1000 },
+    ])
+    let p = plan(image, .None, .None)?
+    assert p.pieces.len() == 1
+    assert p.kernel_end == 0x1010
+}
+
+test "elf: the PVH entry point is found after other notes" {
+    let image = image_of(0x800, 0x1000040, [
+        Seg { kind: LOAD, offset: 0x200, paddr: 0x1000000, filesz: 0x100, memsz: 0x100 },
+        Seg { kind: NOTE, offset: 0x400, paddr: 0, filesz: 0x44, memsz: 0x44 },
+    ])
+    // A note of another kind with a name that needs padding, one of the
+    // right kind from another vendor, then the one that counts.
+    let at = note(mut image, 0x400, [0x47, 0x4E, 0x55, 0x00, 0x21], 1, [1, 2, 3, 4, 5, 6])
+    let next = note(mut image, at, [0x58, 0x65, 0x6D, 0x00], 18, [9, 9, 9, 9])
+    let end = note(mut image, next, XEN, 18, [0x40, 0x00, 0x00, 0x01])
+    assert end == 0x444
+    let p = plan(image, .None, .None)?
+    assert p.pvh == .Present { entry: 0x1000040 }
+    assert p.pieces.len() == 1
+    // With a load offset the note is not read.
+    assert plan(image, .Some(0x1000), .None)?.pvh == .Ignored
+}
+
+test "elf: a note segment with no PVH note reports none" {
+    let image = image_of(0x800, 0x1000, [Seg { kind: NOTE, offset: 0x400, paddr: 0, filesz: 0x14, memsz: 0x14 }])
+    let _ = note(mut image, 0x400, [0x47, 0x4E, 0x55, 0x00], 18, [1, 2, 3, 4])
+    assert plan(image, .None, .None)?.pvh == .NotPresent
+    let none = image_of(0x800, 0x1000, [Seg { kind: NOTE, offset: 0x400, paddr: 0, filesz: 0, memsz: 0 }])
+    assert plan(none, .None, .None)?.pvh == .NotPresent
+}
+
+test "elf: a bad PVH note is refused for the right reason" {
+    // A descriptor too short to hold an address.
+    let short = image_of(0x800, 0x1000, [Seg { kind: NOTE, offset: 0x400, paddr: 0, filesz: 0x14, memsz: 0x14 }])
+    let _ = note(mut short, 0x400, XEN, 18, [1, 2, 3])
+    assert why_of(short, .None, .None) == .Some(.InvalidPvhNote)
+
+    // A segment that claims more notes than the image holds.
+    let cut = image_of(0x410, 0x1000, [Seg { kind: NOTE, offset: 0x408, paddr: 0, filesz: 0x40, memsz: 0x40 }])
+    assert why_of(cut[0..0x410], .None, .None) == .Some(.ReadNoteHeader)
+
+    // The note's header is there and its address is not.
+    let tail = image_of(0x800, 0x1000, [Seg { kind: NOTE, offset: 0x400, paddr: 0, filesz: 0x14, memsz: 0x14 }])
+    let _ = note(mut tail, 0x400, XEN, 18, [1, 2, 3, 4])
+    assert why_of(tail[0..0x413], .None, .None) == .Some(.ReadNoteHeader)
+    assert why_of(tail[0..0x414], .None, .None) == .None
+
+    // A note whose sizes would pass four gibibytes when rounded up.
+    let huge = image_of(0x800, 0x1000, [Seg { kind: NOTE, offset: 0x400, paddr: 0, filesz: 0x40, memsz: 0x40 }])
+    poke(mut huge, 0x400, 4, 0xFFFFFFFE)
+    assert why_of(huge, .None, .None) == .Some(.Overflow)
+}

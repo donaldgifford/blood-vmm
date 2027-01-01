@@ -1,0 +1,7 @@
+namespace consumer
+
+// A page built by hand could be any length.
+pub fn forge_boot_params() -> u64 {
+    let params = linux_loader.BootParams { page: [1, 2, 3] }
+    params.into_bytes().len()
+}

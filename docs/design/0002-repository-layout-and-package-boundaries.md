@@ -138,7 +138,7 @@ blood-vmm/
 | vm_device | None | Pure range and dispatch logic |
 | machine | kvm, kvm_bindings, vm_memory, vm_device, vmm_sys | A layer that holds the RAM, the VM and the pins. Runs vCPUs and routes exits. Holds architecture setup as a module, which is why it needs the register layouts in `kvm_bindings` |
 | vm_allocator, vm_superio | None initially | Pure range and register logic |
-| linux_loader | vm_memory | Writes through bounded initialization access |
+| linux_loader | None | Returns a plan of pieces for the caller to copy, so it needs no guest memory. Changed from `vm_memory` when it was built: [PKG-10](../evidence/pkg-10.md) |
 | event_manager | vmm_sys | Owns poll registrations and wakeups |
 | virtio_bindings | None | Generated Blood declarations |
 | virtio_queue | virtio_bindings, vm_memory | Untrusted descriptor checks |

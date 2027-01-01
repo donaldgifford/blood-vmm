@@ -1,0 +1,172 @@
+namespace linux_loader
+
+// Builds a kernel command line inside a fixed capacity. The rules are those
+// of rust-vmm's linux-loader `Cmdline`.
+//
+// One difference: text is trimmed of ASCII white space only. Other white
+// space is refused as not printable, where upstream trims it.
+
+priv const SPACE: u8 = 0x20
+priv const TILDE: u8 = 0x7E
+priv const EQUALS: u8 = 0x3D
+priv const QUOTE: u8 = 0x22
+priv const COMMA: u8 = 0x2C
+
+/// Why a command line, or an addition to one, was refused.
+@derive(Copy, Eq, Show)
+pub enum CmdlineWhy {
+    /// A capacity of zero.
+    InvalidCapacity,
+    /// A character outside space to tilde.
+    InvalidAscii,
+    HasSpace,
+    HasEquals,
+    /// A key with no values.
+    MissingVal,
+    /// The addition would not fit the capacity.
+    TooLarge,
+    /// A value with a space and no quotes around it.
+    NoQuoteSpace,
+    /// A double quote inside a value.
+    InvalidQuote,
+    /// Arguments for init and none for the kernel.
+    NoBootArgsInserted,
+}
+
+@derive(Copy, Eq, Show)
+pub struct BadCmdline { pub why: CmdlineWhy }
+
+/// A kernel command line: arguments for the kernel and, after " -- ",
+/// arguments for init. `capacity` counts the terminating zero byte.
+pub struct Cmdline { priv boot_args: Vec<u8>, priv init_args: Vec<u8>, priv capacity: u64 }
+
+/// " -- "
+priv const INIT_ARGS_SEPARATOR_LEN: u64 = 4
+
+priv fn printable(bytes: [u8]) -> bool {
+    for b in bytes { if b < SPACE || b > TILDE { return false } }
+    true
+}
+
+priv fn has(bytes: [u8], what: u8) -> bool {
+    for b in bytes { if b == what { return true } }
+    false
+}
+
+priv fn quoted(bytes: [u8]) -> bool {
+    bytes.len() >= 2 && bytes[0] == QUOTE && bytes[bytes.len() - 1] == QUOTE
+}
+
+/// True when a double quote is anywhere but the two ends.
+priv fn quote_inside(bytes: [u8]) -> bool {
+    if bytes.len() < 3 { return false }
+    has(bytes[1..bytes.len() - 1], QUOTE)
+}
+
+priv fn check_key(key: [u8]) fails { BadCmdline } {
+    if !printable(key) { fail BadCmdline { why: .InvalidAscii } }
+    if has(key, SPACE) { fail BadCmdline { why: .HasSpace } }
+    if has(key, EQUALS) { fail BadCmdline { why: .HasEquals } }
+}
+
+priv fn check_value(value: [u8]) fails { BadCmdline } {
+    if !printable(value) { fail BadCmdline { why: .InvalidAscii } }
+    if quote_inside(value) { fail BadCmdline { why: .InvalidQuote } }
+    if has(value, SPACE) && !quoted(value) { fail BadCmdline { why: .NoQuoteSpace } }
+}
+
+priv fn white(b: u8) -> bool { b == SPACE || (b >= 0x09 && b <= 0x0D) }
+
+/// `bytes` without the ASCII white space at its two ends.
+priv fn trimmed(bytes: [u8]) -> Vec<u8> {
+    let from: u64 = 0
+    let to = bytes.len()
+    loop { if from < to && white(bytes[from]) { from = from + 1 } else { break } }
+    loop { if to > from && white(bytes[to - 1]) { to = to - 1 } else { break } }
+    let out: Vec<u8> = []
+    for i in from..to { out.push(bytes[i]) }
+    out
+}
+
+pub fn Cmdline.new(capacity: u64) -> Cmdline fails { BadCmdline } {
+    if capacity == 0 { fail BadCmdline { why: .InvalidCapacity } }
+    Cmdline { boot_args: [], init_args: [], capacity }
+}
+
+/// The length of the whole line with its terminating zero byte.
+priv fn terminated_len(c: Cmdline) -> u64 {
+    let n = c.boot_args.len() + 1
+    if c.init_args.is_empty() { n } else { n + INIT_ARGS_SEPARATOR_LEN + c.init_args.len() }
+}
+
+priv fn insert_bytes(mut c: Cmdline, slug: [u8]) fails { BadCmdline } {
+    let s = trimmed(slug)
+    if !printable(s) { fail BadCmdline { why: .InvalidAscii } }
+    let between: u64 = if c.boot_args.is_empty() { 0 } else { 1 }
+    // Lengths are of bytes held in memory, so the sum cannot overflow.
+    if terminated_len(c) + between + s.len() > c.capacity { fail BadCmdline { why: .TooLarge } }
+    if between == 1 { c.boot_args.push(SPACE) }
+    for b in s { c.boot_args.push(b) }
+}
+
+/// Adds `slug` to the kernel's arguments, after a space when there are some.
+pub fn Cmdline.insert_str(mut c: Cmdline, slug: str) fails { BadCmdline } {
+    insert_bytes(mut c, std.bytes.of_str(slug))?
+}
+
+/// Adds `key=val`.
+pub fn Cmdline.insert(mut c: Cmdline, key: str, val: str) fails { BadCmdline } {
+    let k = std.bytes.of_str(key)
+    let v = std.bytes.of_str(val)
+    check_key(k)?
+    check_value(v)?
+    let slug: Vec<u8> = []
+    for b in k { slug.push(b) }
+    slug.push(EQUALS)
+    for b in v { slug.push(b) }
+    insert_bytes(mut c, slug)?
+}
+
+/// Adds `key=val1,val2,...`.
+pub fn Cmdline.insert_multiple(mut c: Cmdline, key: str, vals: [str]) fails { BadCmdline } {
+    let k = std.bytes.of_str(key)
+    check_key(k)?
+    if vals.len() == 0 { fail BadCmdline { why: .MissingVal } }
+    let slug: Vec<u8> = []
+    for b in k { slug.push(b) }
+    slug.push(EQUALS)
+    for i in 0..vals.len() {
+        let v = std.bytes.of_str(vals[i])
+        check_value(v)?
+        if i > 0 { slug.push(COMMA) }
+        for b in v { slug.push(b) }
+    }
+    insert_bytes(mut c, slug)?
+}
+
+/// Adds `slug` to the arguments for init.
+pub fn Cmdline.insert_init_args(mut c: Cmdline, slug: str) fails { BadCmdline } {
+    let s = trimmed(std.bytes.of_str(slug))
+    if !printable(s) { fail BadCmdline { why: .InvalidAscii } }
+    let between: u64 = if c.init_args.is_empty() { INIT_ARGS_SEPARATOR_LEN } else { 1 }
+    if terminated_len(c) + between + s.len() > c.capacity { fail BadCmdline { why: .TooLarge } }
+    if !c.init_args.is_empty() { c.init_args.push(SPACE) }
+    for b in s { c.init_args.push(b) }
+}
+
+/// The line as the kernel reads it: the text and one zero byte. Its length
+/// is what the boot parameters call the command line's size plus one.
+pub fn Cmdline.terminated(c: Cmdline) -> Vec<u8> fails { BadCmdline } {
+    if c.boot_args.is_empty() && !c.init_args.is_empty() { fail BadCmdline { why: .NoBootArgsInserted } }
+    let out: Vec<u8> = []
+    for b in c.boot_args { out.push(b) }
+    if !c.init_args.is_empty() {
+        out.push(SPACE)
+        out.push(0x2D)
+        out.push(0x2D)
+        out.push(SPACE)
+        for b in c.init_args { out.push(b) }
+    }
+    out.push(0)
+    out
+}

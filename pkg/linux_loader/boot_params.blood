@@ -1,0 +1,93 @@
+namespace linux_loader
+
+// The page of boot parameters, the "zero page", that a 64-bit Linux kernel
+// reads through the address in rsi. It is `struct boot_params` of the
+// kernel's <asm/bootparam.h>, kept as 4,096 bytes with a setter for each
+// field a direct boot uses. tests/conformance/boot_params compares every
+// byte with the same page built in C from that header.
+
+pub const BOOT_PARAMS_LEN: u64 = 4096
+
+/// A memory map entry's kind.
+pub const E820_RAM: u32 = 1
+pub const E820_RESERVED: u32 = 2
+/// How many memory map entries the page holds.
+pub const E820_MAX_ENTRIES: u64 = 128
+
+/// `type_of_loader` for a loader with no assigned number.
+pub const KERNEL_LOADER_OTHER: u8 = 0xFF
+pub const KERNEL_BOOT_FLAG_MAGIC: u16 = 0xAA55
+/// "HdrS".
+pub const KERNEL_HDR_MAGIC: u32 = 0x53726448
+/// The alignment a relocatable kernel asks for by default: 16 MiB.
+pub const KERNEL_MIN_ALIGNMENT_BYTES: u32 = 0x1000000
+
+priv const E820_ENTRIES: u64 = 0x1E8
+priv const HDR_BOOT_FLAG: u64 = 0x1FE
+priv const HDR_HEADER: u64 = 0x202
+priv const HDR_TYPE_OF_LOADER: u64 = 0x210
+priv const HDR_RAMDISK_IMAGE: u64 = 0x218
+priv const HDR_RAMDISK_SIZE: u64 = 0x21C
+priv const HDR_CMD_LINE_PTR: u64 = 0x228
+priv const HDR_KERNEL_ALIGNMENT: u64 = 0x230
+priv const HDR_CMDLINE_SIZE: u64 = 0x238
+priv const E820_TABLE: u64 = 0x2D0
+/// An entry is packed: an address, a size and a kind.
+priv const E820_ENTRY_LEN: u64 = 20
+
+/// The memory map is full.
+@derive(Copy, Eq, Show)
+pub struct E820Full {}
+
+pub struct BootParams { priv page: Vec<u8> }
+
+priv fn put(mut page: Vec<u8>, at: u64, bytes: u64, value: u64) {
+    for i in 0..bytes { page[at + i] = ((value >> (8 * i)) & 0xFF).to_u8() }
+}
+
+/// A page for a direct boot: zero but for the boot flag, the header magic,
+/// a loader type of "other" and the default kernel alignment.
+pub fn BootParams.new() -> BootParams {
+    let b = BootParams { page: std.Vec.zeroed_u8(BOOT_PARAMS_LEN) }
+    put(mut b.page, HDR_BOOT_FLAG, 2, KERNEL_BOOT_FLAG_MAGIC.to_u64())
+    put(mut b.page, HDR_HEADER, 4, KERNEL_HDR_MAGIC.to_u64())
+    b.page[HDR_TYPE_OF_LOADER] = KERNEL_LOADER_OTHER
+    put(mut b.page, HDR_KERNEL_ALIGNMENT, 4, KERNEL_MIN_ALIGNMENT_BYTES.to_u64())
+    b
+}
+
+pub fn BootParams.set_kernel_alignment(mut b: BootParams, bytes: u32) {
+    put(mut b.page, HDR_KERNEL_ALIGNMENT, 4, bytes.to_u64())
+}
+
+/// Where the command line is in guest memory, and its length without the
+/// terminating zero byte.
+pub fn BootParams.set_cmdline(mut b: BootParams, addr: u32, size: u32) {
+    put(mut b.page, HDR_CMD_LINE_PTR, 4, addr.to_u64())
+    put(mut b.page, HDR_CMDLINE_SIZE, 4, size.to_u64())
+}
+
+/// Where the initial RAM disk is in guest memory, and its length.
+pub fn BootParams.set_ramdisk(mut b: BootParams, addr: u32, size: u32) {
+    put(mut b.page, HDR_RAMDISK_IMAGE, 4, addr.to_u64())
+    put(mut b.page, HDR_RAMDISK_SIZE, 4, size.to_u64())
+}
+
+pub fn BootParams.e820_entries(b: BootParams) -> u64 { b.page[E820_ENTRIES].to_u64() }
+
+/// Adds a range to the memory map.
+pub fn BootParams.add_e820(mut b: BootParams, addr: u64, size: u64, kind: u32) fails { E820Full } {
+    let n = b.e820_entries()
+    if n >= E820_MAX_ENTRIES { fail E820Full {} }
+    let at = E820_TABLE + n * E820_ENTRY_LEN
+    put(mut b.page, at, 8, addr)
+    put(mut b.page, at + 8, 8, size)
+    put(mut b.page, at + 16, 4, kind.to_u64())
+    b.page[E820_ENTRIES] = (n + 1).to_u8()
+}
+
+/// The page, to be written to guest memory.
+pub fn BootParams.into_bytes(move b: BootParams) -> Vec<u8> {
+    let BootParams { page } = move b
+    page
+}

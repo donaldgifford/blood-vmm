@@ -1,4 +1,4 @@
 Workspace {
-    members: ["pkg/vmm_sys", "pkg/kvm_bindings", "pkg/kvm", "pkg/vm_memory", "pkg/vm_device", "pkg/vm_allocator", "pkg/vm_superio", "pkg/machine", "examples/hello_guest", "examples/board_plan", "examples/serial_guest", "tests/conformance/kvm_abi"]
+    members: ["pkg/vmm_sys", "pkg/kvm_bindings", "pkg/kvm", "pkg/vm_memory", "pkg/vm_device", "pkg/vm_allocator", "pkg/vm_superio", "pkg/linux_loader", "pkg/machine", "examples/hello_guest", "examples/board_plan", "examples/serial_guest", "examples/load_kernel", "tests/conformance/kvm_abi", "tests/conformance/boot_params"]
     toolchain: "0.0.29"
 }

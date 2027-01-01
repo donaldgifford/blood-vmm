@@ -1,0 +1,158 @@
+namespace linux_loader
+
+// The cases of rust-vmm's linux-loader command line tests, without the
+// virtio device ones.
+
+/// True when the line is `text` and one zero byte.
+priv fn is(c: Cmdline, text: str) -> bool {
+    let want: Vec<u8> = []
+    for b in std.bytes.of_str(text) { want.push(b) }
+    want.push(0)
+    try { std.bytes.eq(c.terminated()?, want) } catch { BadCmdline { .. } => false }
+}
+
+priv fn insert(mut c: Cmdline, key: str, val: str) -> Option<CmdlineWhy> {
+    try { c.insert(key, val)?; .None } catch { BadCmdline { why } => .Some(why) }
+}
+
+priv fn insert_str(mut c: Cmdline, slug: str) -> Option<CmdlineWhy> {
+    try { c.insert_str(slug)?; .None } catch { BadCmdline { why } => .Some(why) }
+}
+
+priv fn insert_multiple(mut c: Cmdline, key: str, vals: [str]) -> Option<CmdlineWhy> {
+    try { c.insert_multiple(key, vals)?; .None } catch { BadCmdline { why } => .Some(why) }
+}
+
+priv fn insert_init(mut c: Cmdline, slug: str) -> Option<CmdlineWhy> {
+    try { c.insert_init_args(slug)?; .None } catch { BadCmdline { why } => .Some(why) }
+}
+
+test "cmdline: a capacity of zero is refused" {
+    let why: Option<CmdlineWhy> = try { let _ = Cmdline.new(0)?; .None } catch { BadCmdline { why } => .Some(why) }
+    assert why == .Some(.InvalidCapacity)
+}
+
+test "cmdline: an empty line is one zero byte, and a pair is key=value" {
+    let cl = Cmdline.new(100)?
+    assert is(cl, "")
+    assert insert(mut cl, "hello", "world") == .None
+    assert is(cl, "hello=world")
+}
+
+test "cmdline: a second pair follows a space" {
+    let cl = Cmdline.new(100)?
+    assert insert(mut cl, "hello", "world") == .None
+    assert insert(mut cl, "foo", "bar") == .None
+    assert is(cl, "hello=world foo=bar")
+}
+
+test "cmdline: spaces are refused in a key and need quotes in a value" {
+    let cl = Cmdline.new(100)?
+    assert insert(mut cl, "a ", "b") == .Some(.HasSpace)
+    assert insert(mut cl, "a", "b ") == .Some(.NoQuoteSpace)
+    assert insert(mut cl, "a ", "b ") == .Some(.HasSpace)
+    assert insert(mut cl, " a", "b") == .Some(.HasSpace)
+    assert insert(mut cl, "a", "hello \"world") == .Some(.InvalidQuote)
+    assert insert(mut cl, "a", "\"foor bar\" \"foor bar\"") == .Some(.InvalidQuote)
+    assert is(cl, "")
+    assert insert(mut cl, "a", "\"b b\"") == .None
+    assert insert(mut cl, "c", "\" d\"") == .None
+    assert is(cl, "a=\"b b\" c=\" d\"")
+}
+
+test "cmdline: an equals sign is refused in a key" {
+    let cl = Cmdline.new(100)?
+    assert insert(mut cl, "a=", "b") == .Some(.HasEquals)
+    assert insert(mut cl, "a=", "b ") == .Some(.HasEquals)
+    assert insert(mut cl, "=a", "b") == .Some(.HasEquals)
+    assert is(cl, "")
+}
+
+test "cmdline: text outside printable ASCII is refused everywhere" {
+    let cl = Cmdline.new(100)?
+    assert insert(mut cl, "heart", "💖") == .Some(.InvalidAscii)
+    assert insert(mut cl, "💖", "love") == .Some(.InvalidAscii)
+    assert insert_str(mut cl, "heart=💖") == .Some(.InvalidAscii)
+    assert insert_multiple(mut cl, "💖", ["heart", "love"]) == .Some(.InvalidAscii)
+    assert insert_multiple(mut cl, "heart", ["💖", "love"]) == .Some(.InvalidAscii)
+    assert insert_init(mut cl, "💖") == .Some(.InvalidAscii)
+    // A tab inside the text is a control character. At an end it is trimmed.
+    assert insert_str(mut cl, "a\tb") == .Some(.InvalidAscii)
+    assert is(cl, "")
+    assert insert_str(mut cl, "\t quiet \n") == .None
+    assert is(cl, "quiet")
+}
+
+test "cmdline: text is added whole, and fills the capacity to the last byte" {
+    let cl = Cmdline.new(13)?
+    assert is(cl, "")
+    assert insert_str(mut cl, "noapic") == .None
+    assert is(cl, "noapic")
+    assert insert_str(mut cl, "nopci") == .None
+    assert is(cl, "noapic nopci")
+}
+
+test "cmdline: an addition that does not fit is refused and changes nothing" {
+    let cl = Cmdline.new(4)?
+    assert insert(mut cl, "hello", "world") == .Some(.TooLarge)
+    assert insert(mut cl, "a", "world") == .Some(.TooLarge)
+    assert insert(mut cl, "hello", "b") == .Some(.TooLarge)
+    assert insert(mut cl, "a", "b") == .None
+    assert insert(mut cl, "a", "b") == .Some(.TooLarge)
+    assert insert_str(mut cl, "a") == .Some(.TooLarge)
+    assert is(cl, "a=b")
+
+    let ten = Cmdline.new(10)?
+    assert insert(mut ten, "ab", "ba") == .None
+    assert insert(mut ten, "c", "da") == .Some(.TooLarge)
+    assert insert(mut ten, "c", "d") == .None
+
+    let eleven = Cmdline.new(11)?
+    assert insert(mut eleven, "ab", "ba") == .None
+    assert insert_init(mut eleven, "da") == .Some(.TooLarge)
+    assert insert_init(mut eleven, "d") == .None
+    assert is(eleven, "ab=ba -- d")
+
+    let twenty = Cmdline.new(20)?
+    assert insert(mut twenty, "ab", "ba") == .None
+    assert insert_init(mut twenty, "da") == .None
+    assert insert_init(mut twenty, "abcdabcd") == .Some(.TooLarge)
+    assert insert_init(mut twenty, "abcdabc") == .None
+    assert is(twenty, "ab=ba -- da abcdabc")
+}
+
+test "cmdline: a key takes several values, joined by commas" {
+    let cl = Cmdline.new(10)?
+    let none: Vec<str> = []
+    assert insert_multiple(mut cl, "foo=", none) == .Some(.HasEquals)
+    assert insert_multiple(mut cl, "foo", none) == .Some(.MissingVal)
+    assert insert_multiple(mut cl, "foo", ["bar "]) == .Some(.NoQuoteSpace)
+    assert insert_multiple(mut cl, "foo", ["bar", "baz"]) == .Some(.TooLarge)
+
+    let one = Cmdline.new(100)?
+    assert insert_multiple(mut one, "foo", ["bar"]) == .None
+    assert is(one, "foo=bar")
+
+    let two = Cmdline.new(100)?
+    assert insert_multiple(mut two, "foo", ["bar", "baz"]) == .None
+    assert is(two, "foo=bar,baz")
+}
+
+test "cmdline: arguments for init alone are refused when the line is asked for" {
+    let cl = Cmdline.new(4096)?
+    assert insert_init(mut cl, "foo--bar") == .None
+    let why: Option<CmdlineWhy> = try { let _ = cl.terminated()?; .None } catch { BadCmdline { why } => .Some(why) }
+    assert why == .Some(.NoBootArgsInserted)
+    assert insert_str(mut cl, "quiet") == .None
+    assert is(cl, "quiet -- foo--bar")
+}
+
+test "cmdline: the line the boot reference uses is built from its parts" {
+    let cl = Cmdline.new(4096)?
+    assert insert(mut cl, "console", "ttyS0") == .None
+    assert insert(mut cl, "reboot", "k") == .None
+    assert insert(mut cl, "panic", "1") == .None
+    assert insert(mut cl, "pci", "off") == .None
+    assert is(cl, "console=ttyS0 reboot=k panic=1 pci=off")
+    assert cl.terminated()?.len() == 39
+}

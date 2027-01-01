@@ -1,0 +1,14 @@
+namespace consumer
+
+// Correct use: a plan is read, a command line is built through its
+// methods, and a page of boot parameters through its setters.
+pub fn accepted(image: [u8]) -> u64 fails { linux_loader.Refused, linux_loader.BadCmdline, linux_loader.E820Full } {
+    let plan = linux_loader.plan(image, .None, .Some(0x100000))?
+    let line = linux_loader.Cmdline.new(64)?
+    line.insert("console", "ttyS0")?
+    let text = line.terminated()?
+    let params = linux_loader.BootParams.new()
+    params.set_cmdline(0x20000, (text.len() - 1).to_u32())
+    params.add_e820(0, 0x9FC00, linux_loader.E820_RAM)?
+    plan.kernel_end + plan.pieces.len() + params.e820_entries() + params.into_bytes().len()
+}
