@@ -69,7 +69,9 @@ Not seen through the guest: the local APIC's LINT1 mode, which is read back with
 On this host, `KVM_SET_FPU` on a vCPU whose guest has not yet touched the FPU did not change what the guest read. The guest read the default control word, `0x037F`, and the request reported success. After the guest had executed one FPU instruction, the same request took effect. The test guest loads a value onto the FPU stack first for that reason.
 
 - **How it was seen.** The first version of the test set the word before the first run and failed. Changing its assertion to the default, `0x03`, made it pass. That version is not in the repository.
-- **My reading, not checked against the kernel source:** the kernel tracks which parts of the saved FPU state are in use, restores the default for a part marked unused, and this request does not mark the part used.
+- **Why, from the kernel source.** Read on 2027-01-01 in Linux v6.18, which is not the exact build this host runs. `kvm_arch_vcpu_ioctl_set_fpu` in `arch/x86/kvm/x86.c` copies the fields into the legacy area of the guest's saved state and does nothing else. A new guest's saved state is made by `fpstate_init_user` in `arch/x86/kernel/fpu/core.c`, which marks no part of it as in use. On a host that restores with XSAVE, a part not marked in use is restored to its default, whatever the legacy area holds. That matches what was seen. It was not confirmed by tracing the kernel.
+- **The request never sets MXCSR.** The same function copies no `mxcsr`, and the word does not appear anywhere in that file. The `mxcsr` field of `Fpu` is ignored by this kernel in both directions. The test sets the default, `0x1F80`, so it could not have shown this.
+- **What follows for saving and restoring a vCPU:** use `KVM_GET_XSAVE` and `KVM_SET_XSAVE`, as Firecracker and Cloud Hypervisor do. `Vcpu.set_fpu` is enough for a boot and for nothing more.
 - **It does not affect the boot.** P14 and vmm-reference set `0x037F` and `0x1F80`, which are the defaults.
 
 ## Checks that do not need KVM

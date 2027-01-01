@@ -81,7 +81,7 @@ Borrowing across packages, all from `spikes/p04b`:
 - std has `VecDeque`. Bytes to text is `std.text.from_utf8_lossy`, and text to bytes is `std.bytes.of_str`.
 - A new KVM request, constant or structure goes in the allowlist `tools/kvm-bindgen/gen.c`, then `just kvm-bindings`. The generator stops when a field's offset, size or signedness is not what the Blood declaration lays out. Hand-written helpers live in `pkg/kvm_bindings/x86_64/extra.blood`.
 - A C structure that ends in a flexible array is declared with a fixed number of entries and a count: `FLEX` and `END_FLEX` in `gen.c`. The package refuses a count above the room before the host call. `docs/evidence/pkg-09.md`.
-- To test a request that sets vCPU state, have a small real-mode guest read the state and write it to a port. `KVM_SET_FPU` before the guest has used the FPU does not reach the guest on the recorded host.
+- To test a request that sets vCPU state, have a small real-mode guest read the state and write it to a port. `KVM_SET_FPU` before the guest has used the FPU does not reach the guest on the recorded host, and it never sets MXCSR. Saving and restoring FPU state needs the XSAVE requests.
 - In `tests/run.sh` a planted defect must compile. Inside the double-quoted `sed` there, `&` is the match and `\&` is a literal ampersand.
 - To stop a `for_each` or `for_each_range` early, `fail` from the closure and catch it around the call. Write the call with no `?`: with one, the compiler reports that nothing can fail.
 - A `match` cannot change what it looks at (`match mut x` is a syntax error). To hold one of several mutable things, give each its own field.
