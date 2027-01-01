@@ -73,6 +73,7 @@ this project adheres to [Semantic Versioning](https://semver.org/).
 - Record linux_loader in PKG-10
 - Check the KVM_SET_FPU finding against kernel source
 - Amend RFC-0001 to name the consumers the packages serve
+- Make Cloud Hypervisor a full target in RFC-0001
 
 ### Performance
 
