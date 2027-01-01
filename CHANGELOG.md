@@ -30,6 +30,7 @@ this project adheres to [Semantic Versioning](https://semver.org/).
 - *(kvm)* Add the requests a Linux boot needs
 - *(linux_loader)* Plan a kernel load and build its boot inputs
 - *(kvm)* Return how many registers set_msrs set
+- *(machine)* Start a vCPU in 64-bit long mode
 
 ### Bug Fixes
 
@@ -74,6 +75,7 @@ this project adheres to [Semantic Versioning](https://semver.org/).
 - Check the KVM_SET_FPU finding against kernel source
 - Amend RFC-0001 to name the consumers the packages serve
 - Make Cloud Hypervisor a full target in RFC-0001
+- Record the x86_64 long mode setup as PKG-11
 
 ### Performance
 
