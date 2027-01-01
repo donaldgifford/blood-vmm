@@ -121,7 +121,7 @@ Five capabilities are settled and none needed a wrapper. Both caveats recorded o
 | `machine` | none | C05, C07, C08 | P08, P11 | Pure | Built in `pkg/machine` for one vCPU that can be paused, resumed and stopped. [PKG-03](../evidence/pkg-03.md), [PKG-04](../evidence/pkg-04.md) |
 | `vm_allocator` | vm-allocator | None | Its own tests | Pure | Built in `pkg/vm_allocator`: an address pool and an ID pool. [PKG-05](../evidence/pkg-05.md) |
 | `vm_superio` | vm-superio | None | Its own tests | Pure | Built in `pkg/vm_superio`: a serial port and a reset controller. [PKG-07](../evidence/pkg-07.md) |
-| `linux_loader` | linux-loader | None beyond `vm_memory` | Its own tests | Unknown | |
+| `linux_loader` | linux-loader | None | Its own tests | Pure | Built in `pkg/linux_loader`: an ELF load plan, a command line and the boot parameters page. It uses no other package. [PKG-10](../evidence/pkg-10.md) |
 | `event_manager` | event-manager | C05, C10 | P10 | Unknown | |
 | `virtio_bindings` | virtio-bindings | C03 | P02 method, applied later | Pure | |
 | `virtio_queue` | virtio-queue | C09 | P09 | Unknown | |
