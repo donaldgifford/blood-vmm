@@ -118,7 +118,7 @@ Five capabilities are settled and none needed a wrapper. Both caveats recorded o
 | `kvm` | kvm-ioctls | C02, C03, C05, C06 | P05, P06, P07 | Pure | Built in `pkg/kvm`. [PKG-02](../evidence/pkg-02.md), corrected by [PKG-03](../evidence/pkg-03.md) so that a vCPU borrows its VM. The requests a Linux boot needs were added in [PKG-09](../evidence/pkg-09.md) |
 | `vm_memory` | vm-memory | C04, C05. C09 for concurrent access | P03, P04, P09 | Unknown | Built in `pkg/vm_memory` with synchronous access only, which needs C04 and C05. [PKG-02](../evidence/pkg-02.md). The status waits on C09 |
 | `vm_device` | vm-device | None | Its own tests | Pure | Built in `pkg/vm_device`: a bus and a device service. [PKG-03](../evidence/pkg-03.md) |
-| `machine` | none | C05, C07, C08 | P08, P11 | Pure | Built in `pkg/machine` for one vCPU that can be paused, resumed and stopped. [PKG-03](../evidence/pkg-03.md), [PKG-04](../evidence/pkg-04.md) |
+| `machine` | none | C05, C07, C08 | P08, P11 | Pure | Built in `pkg/machine` for one vCPU that can be paused, resumed and stopped. [PKG-03](../evidence/pkg-03.md), [PKG-04](../evidence/pkg-04.md). It starts a vCPU in real mode or in 64-bit long mode: [PKG-11](../evidence/pkg-11.md) |
 | `vm_allocator` | vm-allocator | None | Its own tests | Pure | Built in `pkg/vm_allocator`: an address pool and an ID pool. [PKG-05](../evidence/pkg-05.md) |
 | `vm_superio` | vm-superio | None | Its own tests | Pure | Built in `pkg/vm_superio`: a serial port and a reset controller. [PKG-07](../evidence/pkg-07.md) |
 | `linux_loader` | linux-loader | None | Its own tests | Pure | Built in `pkg/linux_loader`: an ELF load plan, a command line and the boot parameters page. It uses no other package. [PKG-10](../evidence/pkg-10.md) |

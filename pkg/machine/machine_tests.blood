@@ -902,3 +902,330 @@ test "kvm: a string input of twelve bytes is answered from the device and from a
         }
     }
 }
+
+// ═══ x86_64 setup ═══════════════════════════════════════════════════
+
+// The x86_64 setup: the tables and registers as values, then on the fake
+// host and on KVM, through a machine and without one.
+
+priv const TABLES: x86_64.Tables = x86_64.Tables { gdt: 0x500, idt: 0x520, page_tables: 0x9000 }
+priv const BOOT_PARAMS: u64 = 0x7000
+priv const STACK: u64 = 0x8FF0
+
+priv fn u64_at(bytes: Vec<u8>, at: u64) -> u64 { std.bytes.load_u64_le(bytes, at) }
+
+test "a descriptor packs its flags, base and limit as the processor reads them" {
+    let g = x86_64.gdt()
+    assert g[0] == 0
+    assert g[1] == 0x00AF9B000000FFFF
+    assert g[2] == 0x00CF93000000FFFF
+    assert g[3] == 0x008F8B000000FFFF
+    assert x86_64.gdt_entry(0xC093, 0x12345678, 0xABCDE) == 0x12CA93345678BCDE
+}
+
+test "a segment says what its descriptor says" {
+    let g = x86_64.gdt()
+    let code = x86_64.segment_from_gdt(g[1], 1)
+    assert code.selector == 0x08 && code.base == 0 && code.limit == 0xFFFFFFFF
+    assert code.kind == 0xB && code.s == 1 && code.dpl == 0 && code.present == 1
+    assert code.l == 1 && code.db == 0 && code.g == 1 && code.avl == 0 && code.unusable == 0
+    let data = x86_64.segment_from_gdt(g[2], 2)
+    assert data.selector == 0x10 && data.kind == 0x3 && data.s == 1 && data.l == 0 && data.db == 1 && data.g == 1
+    let task = x86_64.segment_from_gdt(g[3], 3)
+    assert task.selector == 0x18 && task.kind == 0xB && task.s == 0 && task.present == 1
+    let odd = x86_64.segment_from_gdt(x86_64.gdt_entry(0x0062, 0x12345678, 0xABCDE), 5)
+    assert odd.base == 0x12345678 && odd.limit == 0xABCDE && odd.selector == 0x28
+    assert odd.dpl == 3 && odd.present == 0 && odd.unusable == 1 && odd.g == 0
+}
+
+test "the boot tables map the first GiB to itself in 2 MiB pages" {
+    let t = x86_64.tables(TABLES)
+    assert t.len() == 3
+    assert t[0].at == 0x500 && t[0].bytes.len() == 32
+    assert u64_at(t[0].bytes, 0) == 0 && u64_at(t[0].bytes, 8) == 0x00AF9B000000FFFF
+    assert u64_at(t[0].bytes, 16) == 0x00CF93000000FFFF && u64_at(t[0].bytes, 24) == 0x008F8B000000FFFF
+    assert t[1].at == 0x520 && t[1].bytes.len() == 8 && u64_at(t[1].bytes, 0) == 0
+    assert t[2].at == 0x9000 && t[2].bytes.len() == x86_64.PAGE_TABLES_LEN
+    assert u64_at(t[2].bytes, 0) == 0xA003 && u64_at(t[2].bytes, 8) == 0
+    assert u64_at(t[2].bytes, 0x1000) == 0xB003 && u64_at(t[2].bytes, 0x1008) == 0
+    assert u64_at(t[2].bytes, 0x2000) == 0x83
+    assert u64_at(t[2].bytes, 0x2008) == 0x200083
+    assert u64_at(t[2].bytes, 0x2FF8) == 0x3FE00083
+    assert x86_64.IDENTITY_MAPPED == 512 * 0x200000
+}
+
+test "long mode registers point at the tables and keep the rest" {
+    let before = kvm_bindings.x86_64.Sregs.zero()
+    before.cr0 = 0x60000010
+    before.cr4 = 0x40
+    before.efer = 0x1
+    before.apic_base = 0xFEE00900
+    let s = x86_64.long_mode_sregs(before, TABLES)
+    assert s.cr0 == 0xE0000011 && s.cr3 == 0x9000 && s.cr4 == 0x60 && s.efer == 0x501
+    assert s.gdt.base == 0x500 && s.gdt.limit == 31 && s.idt.base == 0x520 && s.idt.limit == 7
+    assert s.cs.selector == 0x08 && s.cs.l == 1
+    assert s.ds.selector == 0x10 && s.es.selector == 0x10 && s.fs.selector == 0x10 && s.gs.selector == 0x10 && s.ss.selector == 0x10
+    assert s.tr.selector == 0x18 && s.tr.kind == 0xB
+    assert s.apic_base == 0xFEE00900
+}
+
+priv fn leaf(function: u32, ebx: u32, ecx: u32, edx: u32) -> kvm_bindings.x86_64.CpuidEntry {
+    let e = kvm_bindings.x86_64.CpuidEntry.zero()
+    e.function = function
+    e.ebx = ebx
+    e.ecx = ecx
+    e.edx = edx
+    e
+}
+
+test "the boot CPUID marks a hypervisor, carries the APIC id and drops the energy hint" {
+    let host = kvm_bindings.x86_64.Cpuid.zero()
+    host.entries[0] = leaf(0, 0x756E6547, 0x6C65746E, 0x49656E69)
+    host.entries[1] = leaf(1, 0x05100800, 0x00000201, 0x178BFBFF)
+    host.entries[2] = leaf(6, 0, 0x0000000B, 0)
+    host.entries[3] = leaf(0xB, 2, 0x100, 0x55)
+    // Past `nent`: not a leaf, so not changed.
+    host.entries[4] = leaf(1, 7, 7, 7)
+    host.nent = 4
+    let c = x86_64.boot_cpuid(host, 3)
+    assert c.nent == 4
+    assert c.entries[0].ebx == 0x756E6547 && c.entries[0].ecx == 0x6C65746E && c.entries[0].edx == 0x49656E69
+    assert c.entries[1].ecx == 0x80000201 && c.entries[1].ebx == 0x03000800 && c.entries[1].edx == 0x178BFBFF
+    assert c.entries[2].ecx == 0x00000003
+    assert c.entries[3].edx == 3 && c.entries[3].ebx == 2 && c.entries[3].ecx == 0x100
+    assert c.entries[4].ecx == 7 && c.entries[4].ebx == 7
+}
+
+test "the boot registers are nine at zero and fast strings" {
+    let m = x86_64.boot_msrs()
+    assert m.nmsrs == 10
+    let want: [u32; 10] = [0x174, 0x175, 0x176, 0xC0000081, 0xC0000083, 0xC0000102, 0xC0000084, 0xC0000082, 0x10, 0x1A0]
+    for i in 0..10 {
+        assert m.entries[i].index == want[i]
+        assert m.entries[i].data == (if i == 9 { 1 } else { 0 })
+    }
+}
+
+test "the local pins take the legacy controller and the NMI, and keep their other bits" {
+    let state = kvm_bindings.x86_64.LapicState { regs: [0; 1024] }
+    state.regs[0x350] = 0x31
+    state.regs[0x351] = 0xF8
+    state.regs[0x352] = 0x01
+    state.regs[0x361] = 0x0F
+    let l = x86_64.lint(state)
+    assert l.regs[0x350] == 0x31 && l.regs[0x351] == 0xFF && l.regs[0x352] == 0x01
+    assert l.regs[0x360] == 0 && l.regs[0x361] == 0x0C
+}
+
+test "the boot FPU state is the reset control words" {
+    let f = x86_64.boot_fpu()
+    assert f.fcw == 0x37F && f.mxcsr == 0x1F80 && f.fsw == 0 && f.ftwx == 0
+}
+
+// ─── Through a machine ──────────────────────────────────────────────
+
+priv fn ram64() -> Vec<Ram> { [Ram { gpa: 0, len: 0x10000 }] }
+
+priv fn linux64() -> x86_64.Start { .Linux64 { entry: ENTRY, boot_params: BOOT_PARAMS, stack: STACK, tables: TABLES } }
+
+// 64-bit code that reports how it was started, one byte to port 0xE9 each:
+//   mov rax, 0x4200000000; shr rax, 32; out 0xe9, al     0x42: 64-bit operands
+//   mov rax, rsi; shr rax, 8; out 0xe9, al               0x70: the boot parameters
+//   mov rax, rsp; out 0xe9, al                           0xF0: the stack
+//   mov ecx, 0x1a0; rdmsr; out 0xe9, al                  0x01: fast strings
+//   mov eax, 1; cpuid; mov eax, ecx; shr eax, 24
+//   and al, 0x80; out 0xe9, al                           0x80: under a hypervisor
+//   mov ecx, 0xc0000080; rdmsr; shr eax, 8; out 0xe9, al 0x05: long mode on and active
+//   hlt
+priv fn code_report64() -> Vec<u8> {
+    [0x48, 0xB8, 0x00, 0x00, 0x00, 0x00, 0x42, 0x00, 0x00, 0x00, 0x48, 0xC1, 0xE8, 0x20, 0xE6, 0xE9,
+     0x48, 0x89, 0xF0, 0x48, 0xC1, 0xE8, 0x08, 0xE6, 0xE9,
+     0x48, 0x89, 0xE0, 0xE6, 0xE9,
+     0xB9, 0xA0, 0x01, 0x00, 0x00, 0x0F, 0x32, 0xE6, 0xE9,
+     0xB8, 0x01, 0x00, 0x00, 0x00, 0x0F, 0xA2, 0x89, 0xC8, 0xC1, 0xE8, 0x18, 0x24, 0x80, 0xE6, 0xE9,
+     0xB9, 0x80, 0x00, 0x00, 0xC0, 0x0F, 0x32, 0xC1, 0xE8, 0x08, 0xE6, 0xE9,
+     0xF4]
+}
+
+/// Copies the boot tables and `prog` into the machine around this call and
+/// runs vCPU 0 as `start` says.
+priv fn boot64_in(prog: Vec<u8>, start: x86_64.Start, stop: Control) -> Result<Outcome, i32> needs { Machine } {
+    let loaded = try {
+        for t in x86_64.tables(TABLES) { Machine.load(t.at, t.bytes)? }
+        Machine.load(ENTRY, prog)?
+        true
+    } catch { vm_memory.OutOfRange { .. } => false }
+    if !loaded { return .Err(BAD_LOAD) }
+    try { .Ok(Machine.run(0, start, buses()?, stop)?) } catch {
+        std.os.Errno { code } => .Err(code)
+        kvm.BadExit { .. } => .Err(BAD_EXIT)
+        vm_device.BadRange { .. } => .Err(BAD_RANGE)
+    }
+}
+
+priv fn machine64(prog: Vec<u8>, start: x86_64.Start, stop: Control, t: Teardown) -> Result<Outcome, i32> needs { kvm.Host, vmm_sys.Os, vm_device.Devices } {
+    try {
+        provide { Machine.Up(ram64(), t) } { boot64_in(prog, start, stop) }
+    } catch {
+        std.os.Errno { code } => .Err(code)
+        kvm.WrongApi { .. } => .Err(BAD_API)
+        vm_memory.BadRegion { .. } => .Err(BAD_REGION)
+    }
+}
+
+priv fn guest64(prog: Vec<u8>, start: x86_64.Start) -> Result<Outcome, i32> needs { kvm.Host, vmm_sys.Os, vm_device.Devices } {
+    let sig = try { kvm.StopSignal.block(10)? } catch { std.os.Errno { code } => return .Err(code) }
+    let t = Teardown.new()
+    let c = Control.new(sig)
+    let result = machine64(prog, start, c, t)
+    c.release()
+    if t.failed() != 0 { return .Err(vmm_sys.EIO) }
+    result
+}
+
+test "fake: a 64-bit start identifies the vCPU, then sets registers, FPU and segments" {
+    provide { vmm_sys.Ledger.Memory } {
+        provide { vmm_sys.Os.Fake, kvm.Host.Fake, Devices.Recording } {
+            assert guest64(code_report64(), linux64()) == .Ok(.Halted)
+            assert vmm_sys.Audit.trace().contains("vcpu:103 map_fd:103 cpuid:2 msrs:10 regs:4096 fpu:895 sregs:0 accept:10 run:1")
+            assert clean()
+        }
+    }
+}
+
+test "fake: a real-mode start sets no CPUID and no registers of its own" {
+    provide { vmm_sys.Ledger.Memory } {
+        provide { vmm_sys.Os.Fake, kvm.Host.Fake, Devices.Recording } {
+            assert guest(small(), code_out()) == .Ok(.Halted)
+            let trace = vmm_sys.Audit.trace()
+            assert !trace.contains("cpuid:") && !trace.contains("msrs:") && !trace.contains("fpu:")
+        }
+    }
+}
+
+test "fake: a 64-bit start outside the mapped GiB, or with unaligned page tables, is refused" {
+    provide { vmm_sys.Ledger.Memory } {
+        provide { vmm_sys.Os.Fake, kvm.Host.Fake, Devices.Recording } {
+            let far: x86_64.Start = .Linux64 { entry: x86_64.IDENTITY_MAPPED, boot_params: BOOT_PARAMS, stack: STACK, tables: TABLES }
+            assert guest64(code_report64(), far) == .Err(vmm_sys.EINVAL)
+            let askew: x86_64.Start = .Linux64 { entry: ENTRY, boot_params: BOOT_PARAMS, stack: STACK, tables: x86_64.Tables { gdt: 0x500, idt: 0x520, page_tables: 0x9008 } }
+            assert guest64(code_report64(), askew) == .Err(vmm_sys.EINVAL)
+            assert !vmm_sys.Audit.trace().contains("regs:") && !vmm_sys.Audit.trace().contains("run:")
+            assert clean()
+        }
+    }
+}
+
+test "fake: a failure at each step of a 64-bit start closes the vCPU and the machine" {
+    let points: [u8; 4] = [kvm.AT_CPUID, kvm.AT_MSRS, kvm.AT_SET_REGS, kvm.AT_FPU]
+    for point in points {
+        provide { vmm_sys.Ledger.Memory } {
+            provide { vmm_sys.Os.Fake, kvm.Host.Fake, Devices.Recording } {
+                vmm_sys.Audit.fail_at(point, 1, vmm_sys.ENOMEM)
+                assert guest64(code_report64(), linux64()) == .Err(vmm_sys.ENOMEM)
+                assert vmm_sys.Audit.faults_fired() == 1
+                assert !vmm_sys.Audit.trace().contains("run:")
+                assert clean()
+            }
+        }
+    }
+}
+
+test "fake: a boot register the host refuses stops a machine's 64-bit start" {
+    provide { vmm_sys.Ledger.Memory } {
+        provide { vmm_sys.Os.Fake, kvm.Host.Fake, Devices.Recording } {
+            vmm_sys.Audit.fail_at(kvm.AT_MSRS_SHORT, 1, 1)
+            assert guest64(code_report64(), linux64()) == .Err(vmm_sys.EINVAL)
+            assert !vmm_sys.Audit.trace().contains("regs:")
+            assert clean()
+        }
+    }
+}
+
+@tag("kvm")
+test "kvm: a 64-bit guest reports long mode, its registers, its CPUID and a boot register" {
+    provide { vmm_sys.Os.Live, kvm.Host.Live, Devices.Recording } {
+        assert guest64(code_report64(), linux64()) == .Ok(.Halted)
+        assert Seen.log() == "w1@0/1=66 w1@0/1=112 w1@0/1=240 w1@0/1=1 w1@0/1=128 w1@0/1=5"
+    }
+}
+
+// ─── Without a machine ──────────────────────────────────────────────
+
+/// What a vCPU made from `kvm` alone answered. `refused` is the register
+/// `x86_64.set_msrs` named, or 0. `pins` is the delivery mode of LINT0 and
+/// then of LINT1, a hex digit each, as the local APIC reports them.
+@derive(Copy)
+priv struct Alone { refused: u32, pins: u32, code: i32 }
+
+priv fn failed(code: i32) -> Alone { Alone { refused: 0, pins: 0, code } }
+
+priv fn alone_on(v: kvm.Vcpu, k: kvm.Kvm, msrs: kvm_bindings.x86_64.Msrs) -> Alone needs { kvm.Host } fails { std.os.Errno } {
+    v.set_cpuid2(x86_64.boot_cpuid(k.supported_cpuid()?, 0))?
+    let refused = try { x86_64.set_msrs(v, msrs)?; 0u32 } catch {
+        x86_64.MsrRefused { index } => index
+        _ => ?
+    }
+    x86_64.apply(linux64(), v)?
+    x86_64.set_lint(v)?
+    let apic = v.lapic()?
+    let pins = (apic.regs[0x351] & 7).to_u32() * 16 + (apic.regs[0x361] & 7).to_u32()
+    Alone { refused, pins, code: 0 }
+}
+
+/// The whole x86_64 setup on a vCPU that no `Machine` layer made.
+priv fn alone(msrs: kvm_bindings.x86_64.Msrs) -> Alone needs { kvm.Host, vmm_sys.Os } {
+    try {
+        let k = kvm.Kvm.open()?
+        let vm = try { k.create_vm()? } catch { std.os.Errno { code } => { let _ = k.close(); fail std.os.Errno { code } } }
+        let out = try {
+            // The local APIC exists only beside the other controllers.
+            vm.create_irq_chip()?
+            let v = vm.create_vcpu(k, 0)?
+            let got = try { alone_on(v, k, msrs)? } catch { std.os.Errno { code } => failed(code) }
+            let closed = v.close()
+            if closed != 0 { failed(closed) } else { got }
+        } catch { std.os.Errno { code } => failed(code) }
+        let _ = vm.close()
+        let _ = k.close()
+        out
+    } catch {
+        std.os.Errno { code } => failed(code)
+        kvm.WrongApi { .. } => failed(BAD_API)
+    }
+}
+
+test "fake: the setup runs on a vCPU from kvm alone and names a refused register" {
+    provide { vmm_sys.Ledger.Memory } {
+        provide { vmm_sys.Os.Fake, kvm.Host.Fake } {
+            let ok = alone(x86_64.boot_msrs())
+            assert ok.code == 0 && ok.refused == 0
+            // 1796 is LINT0 at mode 7 and LINT1 at mode 4, as the fake host notes them.
+            assert vmm_sys.Audit.trace().contains("irqchip:0 vcpu:103 map_fd:103 cpuid:2 msrs:10 regs:4096 fpu:895 sregs:0 lapic:1796")
+            assert clean()
+        }
+    }
+    provide { vmm_sys.Ledger.Memory } {
+        provide { vmm_sys.Os.Fake, kvm.Host.Fake } {
+            // The fake host sets every register but the last.
+            vmm_sys.Audit.fail_at(kvm.AT_MSRS_SHORT, 1, 1)
+            let short = alone(x86_64.boot_msrs())
+            assert short.code == 0 && short.refused == x86_64.MSR_IA32_MISC_ENABLE
+            assert clean()
+        }
+    }
+}
+
+@tag("kvm")
+test "kvm: the setup is accepted on a vCPU from kvm alone, its pins read back, and a register no host has is named" {
+    provide { vmm_sys.Os.Live, kvm.Host.Live } {
+        let ok = alone(x86_64.boot_msrs())
+        assert ok.code == 0 && ok.refused == 0
+        assert ok.pins == 0x74
+        let odd = x86_64.boot_msrs()
+        odd.entries[10] = kvm_bindings.x86_64.MsrEntry { index: 0x12345678, reserved: 0, data: 1 }
+        odd.nmsrs = 11
+        let short = alone(odd)
+        assert short.code == 0 && short.refused == 0x12345678
+    }
+}

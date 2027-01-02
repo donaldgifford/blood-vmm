@@ -1,0 +1,38 @@
+namespace machine.x86_64
+
+// Segment descriptors, as Firecracker's gdt.rs builds them. A descriptor is
+// eight bytes in the guest's table, and KVM wants the same facts again as a
+// `kvm_segment`.
+
+/// One descriptor of a global descriptor table. `flags` holds the access
+/// byte in bits 0 to 7 and the granularity nibble in bits 12 to 15.
+pub fn gdt_entry(flags: u16, base: u32, limit: u32) -> u64 {
+    let b = base.to_u64()
+    let l = limit.to_u64()
+    let f = flags.to_u64()
+    ((b & 0xFF000000) << 32) | ((f & 0xF0FF) << 40) | ((l & 0x000F0000) << 32) | ((b & 0x00FFFFFF) << 16) | (l & 0xFFFF)
+}
+
+priv fn bit(entry: u64, at: u64) -> u8 { ((entry >> at) & 1).to_u8() }
+
+/// The `kvm_segment` for the descriptor `entry` at `index` of its table.
+pub fn segment_from_gdt(entry: u64, index: u8) -> kvm_bindings.x86_64.Segment {
+    let base = ((entry >> 16) & 0x00FFFFFF) | (((entry >> 56) & 0xFF) << 24)
+    let limit = (entry & 0xFFFF) | (((entry >> 48) & 0xF) << 16)
+    let g = bit(entry, 55)
+    let s = kvm_bindings.x86_64.Segment.zero()
+    s.base = base
+    // A limit counted in pages covers 4 KiB for each.
+    s.limit = if g == 1 { ((limit << 12) | 0xFFF).to_u32() } else { limit.to_u32() }
+    s.selector = index.to_u16() * 8
+    s.kind = ((entry >> 40) & 0xF).to_u8()
+    s.s = bit(entry, 44)
+    s.dpl = ((entry >> 45) & 3).to_u8()
+    s.present = bit(entry, 47)
+    s.avl = bit(entry, 52)
+    s.l = bit(entry, 53)
+    s.db = bit(entry, 54)
+    s.g = g
+    s.unusable = if s.present == 1 { 0 } else { 1 }
+    s
+}
